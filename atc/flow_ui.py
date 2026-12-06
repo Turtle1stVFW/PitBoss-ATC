@@ -11593,7 +11593,7 @@ class MissionPlanner(tk.Tk):
                     ("body", "The app checks GitHub for a published installer. Ordinary commits do not update this PC."),
                     ("bullet", "• A newer PitBossATC-Setup exe asks before it downloads. Drafts and prereleases do not."),
                     ("bullet", "• Later waits a day. Skip this version hides that build. Check for updates… on this page looks again."),
-                    ("bullet", "• When the download finishes, PitBoss ATC closes and the setup exe runs. Your config.json stays."),
+                    ("bullet", "• When the download finishes, PitBoss ATC closes, setup installs the new version, and the app opens again. Your config.json stays."),
                     ("muted", "https://github.com/Turtle1stVFW/PitBoss-ATC/releases"),
                 ],
             ),
