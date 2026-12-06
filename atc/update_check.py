@@ -9,6 +9,7 @@ Commits, draft releases, and prereleases do not prompt testers.
 from __future__ import annotations
 
 import json
+import os
 import re
 import subprocess
 import tempfile
@@ -243,27 +244,44 @@ def download_installer(
     part.replace(dest)
 
 
+def installer_helper_script(installer: Path, pid: int) -> str:
+    """Batch that waits until PitBoss has exited, then runs setup unattended.
+
+    DETACHED_PROCESS must not be used to spawn this. On Windows that flag
+    drops the helper before it can start the installer.
+    """
+    exe = str(installer).replace("%", "%%")
+    log = str(installer.with_name("update-setup.log")).replace("%", "%%")
+    lines = [
+        "@echo off",
+        "setlocal EnableExtensions",
+        f"set PID={int(pid)}",
+        "set TRIES=0",
+        ":wait",
+        'tasklist /FI "PID eq %PID%" 2>nul | findstr /I /C:"No tasks" >nul',
+        "if not errorlevel 1 goto run",
+        "set /a TRIES+=1",
+        "if %TRIES% GEQ 45 goto run",
+        "ping -n 2 127.0.0.1 >nul",
+        "goto wait",
+        ":run",
+        f'"{exe}" /SILENT /NORESTART /SP- /LOG="{log}"',
+    ]
+    return "\r\n".join(lines) + "\r\n"
+
+
 def launch_installer(path: Path) -> None:
-    """Start the setup exe after a short delay so this process can exit first."""
-    script = (
-        "Start-Sleep -Seconds 2; "
-        f"Start-Process -FilePath {json.dumps(str(path))}"
-    )
-    flags = 0
-    flags |= getattr(subprocess, "DETACHED_PROCESS", 0)
-    flags |= getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
-    flags |= getattr(subprocess, "CREATE_NO_WINDOW", 0)
+    """Start setup after this process exits so it can replace open files."""
+    script_path = path.with_name("run-update.cmd")
+    script_path.write_text(installer_helper_script(path, os.getpid()), encoding="utf-8")
+    _log("starting installer", installer=str(path), helper=str(script_path))
+    # CREATE_NO_WINDOW only. DETACHED_PROCESS prevents the helper from running.
+    flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
     subprocess.Popen(
-        [
-            "powershell.exe",
-            "-NoProfile",
-            "-WindowStyle",
-            "Hidden",
-            "-Command",
-            script,
-        ],
+        ["cmd.exe", "/d", "/c", str(script_path)],
         creationflags=flags,
         close_fds=True,
+        cwd=str(path.parent),
     )
 
 
@@ -412,9 +430,9 @@ def _offer_dialog(parent: tk.Misc, offer: InstallerRelease, local_version: str) 
     tk.Label(
         pad,
         text=(
-            f"You are on {local_version}. Download the installer and run it?\n"
-            "PitBoss ATC will close when the download finishes so setup can replace its files. "
-            "Your settings on this PC stay."
+            f"You are on {local_version}. Download it and install now?\n"
+            "PitBoss ATC will close, a setup window will install the new version, "
+            "and the app will open again. Your settings on this PC stay."
         ),
         bg=bg,
         fg="#9aabc4",
@@ -597,6 +615,9 @@ def _self_check() -> None:
     assert select_update(releases, "0.1.110") is None
     assert select_update(releases, "0.1.109", skip_version="0.1.110") is None
     assert select_update(releases, "0.1.200") is None
+    helper = installer_helper_script(Path(r"C:\Temp\PitBossATC-Setup-0.1.2.exe"), 4242)
+    assert "set PID=4242" in helper
+    assert r'"C:\Temp\PitBossATC-Setup-0.1.2.exe" /SILENT /NORESTART /SP-' in helper
     print("update_check ok")
 
 

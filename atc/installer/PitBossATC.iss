@@ -46,7 +46,7 @@ Name: "{group}\Uninstall PitBoss ATC"; Filename: "{uninstallexe}"
 
 [Run]
 Filename: "{app}\atc\Setup-Installed.cmd"; WorkingDir: "{app}\atc"; StatusMsg: "Setting up this PC (config and DCS radio export)…"; Flags: waituntilterminated
-Filename: "{app}\atc\Open-Flight-Flow.cmd"; WorkingDir: "{app}\atc"; Description: "Launch PitBoss ATC"; Flags: postinstall nowait skipifsilent
+Filename: "{app}\atc\Open-Flight-Flow.cmd"; WorkingDir: "{app}\atc"; Description: "Launch PitBoss ATC"; Flags: postinstall nowait
 
 [UninstallRun]
 Filename: "{app}\atc\runtime\python.exe"; Parameters: """{app}\atc\install_dcs_radio_export.py"" --uninstall"; WorkingDir: "{app}\atc"; Flags: runhidden waituntilterminated; RunOnceId: RemoveDcsRadioExport
