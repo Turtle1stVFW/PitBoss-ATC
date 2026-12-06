@@ -39,10 +39,18 @@
       },
       {
         "match": [
+          "18th",
+          "18 fs",
+          "18th fs"
+        ],
+        "parking": "Aggressor Ramp",
+        "ops": "Aggressor Ops"
+      },
+      {
+        "match": [
           "64th",
           "64 agrs",
-          "aggressor",
-          "red air"
+          "64th agrs"
         ],
         "parking": "G Revetments"
       }
@@ -52,7 +60,15 @@
       "Row 18": "west",
       "Knight Ramp": "west",
       "WOOL Ramp": "west",
+      "Aggressor Ramp": "west",
       "G Revetments": "east"
+    },
+    "eor_sides": {
+      "NW EOR": "west",
+      "Alpha South": "west",
+      "AN EOR": "west",
+      "NE EOR": "east",
+      "SE EOR": "east"
     },
     "taxi_via": "Foxtrot",
     "clearance_consolidated_with_ground": false,
@@ -64,7 +80,8 @@
         "inbound_via": "Foxtrot",
         "landing_eor_via": "Alpha",
         "exit": "right at Alpha",
-        "intersection": "Delta"
+        "intersection": "Delta",
+        "east_to_west_via": "Golf, Echo"
       },
       "03L": {
         "eor": "Alpha South",
@@ -73,7 +90,8 @@
         "inbound_via": "Foxtrot",
         "landing_eor_via": "Alpha, Foxtrot",
         "exit": "left at Alpha",
-        "intersection": "Bravo"
+        "intersection": "Bravo",
+        "east_to_west_via": "Golf, Alpha"
       },
       "21L": {
         "eor": "NW EOR",
@@ -83,6 +101,8 @@
         "landing_eor_via": "Alpha",
         "east_inbound_via": "Alpha",
         "east_landing_eor": "NE EOR",
+        "east_eor": "NE EOR",
+        "east_outbound_via": "Golf, Echo",
         "intersection": "Delta"
       },
       "03R": {
@@ -93,6 +113,8 @@
         "landing_eor_via": "Alpha, Foxtrot",
         "east_inbound_via": "Alpha",
         "east_landing_eor": "NE EOR",
+        "east_eor": "SE EOR",
+        "east_outbound_via": "Golf",
         "intersection": "Bravo"
       }
     },

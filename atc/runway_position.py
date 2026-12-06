@@ -253,6 +253,54 @@ def zones_for(
     return out
 
 
+def _same_pavement(a: str, b: str) -> bool:
+    """03L and 21R are one strip. 03L and 03R are not."""
+    if atc_phrase.runway_pair_side(a) != atc_phrase.runway_pair_side(b):
+        return False
+    na = atc_phrase._runway_number(a)
+    nb = atc_phrase._runway_number(b)
+    if na is None or nb is None or na == nb:
+        return False
+    diff = abs(na - nb) % 36
+    if diff > 18:
+        diff = 36 - diff
+    return diff == 18
+
+
+def lineup_runway_for_point(
+    airport: dict[str, Any] | None,
+    x: float,
+    z: float,
+    heading_deg: float | None,
+    *,
+    config: dict[str, Any] | None = None,
+) -> str:
+    """
+    Drawn lineup pad the jet is actually facing.
+
+    A jet in the 03L pad on heading 030 is not in position for 21R.
+    Facing the other way inside that pad is not a lineup either.
+    """
+    if heading_deg is None:
+        return ""
+    tol = rule(config, "position_heading_tolerance_deg")
+    off = rule(config, "position_heading_offset_deg")
+    for zone in zones(airport):
+        if str(zone.get("trigger") or "").strip().casefold() != "in_position":
+            continue
+        if not point_in_zone(x, z, zone):
+            continue
+        rwy = atc_phrase.normalize_runway(zone.get("runway")) or ""
+        if not rwy:
+            continue
+        frame = RunwayFrame.build(rwy, runway_geometry(airport, rwy))
+        if frame is None:
+            continue
+        if angle_diff(float(heading_deg) + off, frame.heading_deg) <= tol:
+            return rwy
+    return ""
+
+
 def zone_label(zone: dict[str, Any] | None) -> str:
     """What to call a zone out loud, best available."""
     zone = zone or {}
@@ -724,6 +772,8 @@ class FlightStatus:
     # Parallel the jet is actually on when that differs from `runway`
     # (21L rollout while the plan still says 21R).
     occupied_runway: str = ""
+    # Lineup pad they are facing when that is the other end of this strip.
+    lineup_runway: str = ""
     # Thresholds evaluate() used, so a later in_zone() call matches the verdicts
     # above without the caller re-reading config.
     tuning: dict[str, float] = field(default_factory=dict)
@@ -1848,6 +1898,7 @@ class PositionTracker:
         opus: Any = None,
         max_age_s: float = 2.0,
         watch: list[dict[str, Any]] | None = None,
+        lock_runway: bool = False,
     ) -> FlightStatus:
         """
         `watch` names extra zones a step is interested in. Passing them keeps the
@@ -1914,6 +1965,42 @@ class PositionTracker:
         if own_pos is None:
             status.reason = "own aircraft has no position"
             return status
+        watching_lineup = any(
+            str(z.get("trigger") or "").strip().casefold() == "in_position"
+            for z in extra
+        )
+        if not lock_runway and watching_lineup:
+            hdg: float | None
+            try:
+                hdg = float(own["headingDeg"])
+            except (KeyError, TypeError, ValueError):
+                hdg = None
+            physical = (
+                lineup_runway_for_point(
+                    airport, own_pos[0], own_pos[1], hdg, config=config
+                )
+                if hdg is not None
+                else ""
+            )
+            # 21R assigned, sitting in the 03L pad facing 030: that is the
+            # runway they are lined up on. A request for the other parallel
+            # sets lock_runway so this does not pull them back.
+            if physical and physical != rwy and _same_pavement(physical, rwy):
+                rwy = physical
+                status.runway = rwy
+                status.lineup_runway = rwy
+                geo = runway_geometry(airport, rwy)
+                frame = RunwayFrame.build(rwy, geo)
+                if frame is not None:
+                    status.runway_length_m = frame.length_m
+                pos_zones = zones_for(airport, "in_position", rwy)
+                eor_zones = zones_for(airport, "eor", rwy)
+                status.has_position_area = bool(pos_zones) or frame is not None
+                status.has_eor_area = bool(eor_zones) or point_xz(
+                    (geo or {}).get("eor")
+                ) is not None
+                if frame is not None:
+                    anchor = (frame.tx, frame.tz)
         if anchor is not None and field_proximity_applies(extra):
             own_dist = math.hypot(own_pos[0] - anchor[0], own_pos[1] - anchor[1])
             if own_dist > rule(config, "own_max_distance_m"):

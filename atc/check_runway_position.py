@@ -402,6 +402,7 @@ def main() -> int:
     else:
         print("auto vs Play — no double TX; landing seats still auto")
 
+    bad += check_lineup_pad()
     bad += check_zones()
     bad += check_zone_admission()
     bad += check_step_triggers()
@@ -410,6 +411,47 @@ def main() -> int:
 
     print(f"\n{'all good' if not bad else f'{bad} problem(s)'}")
     return 1 if bad else 0
+
+
+def check_lineup_pad() -> int:
+    """The 03L pad facing 030 is not 'in position' on 21R."""
+    bad = 0
+    show("lineup pad")
+    zone = next(
+        (z for z in rp.zones(AIRPORT) if z.get("id") == "in_position-03l"),
+        None,
+    )
+    if zone is None:
+        print("  FAIL missing in_position-03l zone")
+        return 1
+    pts = rp.zone_points_xz(zone)
+    if len(pts) < 3:
+        print("  FAIL 03L lineup pad has no points")
+        return 1
+    x = sum(p[0] for p in pts) / len(pts)
+    z = sum(p[1] for p in pts) / len(pts)
+    if not rp.point_in_zone(x, z, zone):
+        print("  FAIL 03L lineup centroid is outside the pad")
+        return 1
+    frame = rp.RunwayFrame.build("03L", rp.runway_geometry(AIRPORT, "03L"))
+    if frame is None:
+        print("  FAIL no 03L frame")
+        return 1
+    got = rp.lineup_runway_for_point(AIRPORT, x, z, frame.heading_deg)
+    if got != "03L":
+        print(f"  FAIL facing 03 in the 03L pad should be 03L: {got}")
+        bad += 1
+    else:
+        print("ok   03L pad, heading 03 → 03L")
+    wrong = rp.lineup_runway_for_point(
+        AIRPORT, x, z, (frame.heading_deg + 180.0) % 360.0
+    )
+    if wrong:
+        print(f"  FAIL facing 21 inside the 03L pad is not a lineup: {wrong}")
+        bad += 1
+    else:
+        print("ok   03L pad, heading 21 → not lined up")
+    return bad
 
 
 def check_zones() -> int:
