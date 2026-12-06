@@ -2106,6 +2106,11 @@ class MissionPlanner(tk.Tk):
                 state=engine.state,
                 template=template or None,
             )
+            departure_request = atc_phrase.requested_runway_applies(
+                recovering=atc_phrase._is_recovery_runway_pick(step, template),
+                mission=engine.mission,
+                state=engine.state,
+            )
             watch_zones: list[dict[str, Any]] = []
             if trigger is not None and trigger.zone:
                 assigned_eor = ""
@@ -2132,7 +2137,41 @@ class MissionPlanner(tk.Tk):
                 callsign=callsign,
                 opus=opus,
                 watch=watch_zones or None,
+                lock_runway=bool(departure_request),
             )
+            # Lined up on the other end of the same strip (03L pad, plan 21R).
+            # Keep Tower and the next takeoff clearance on the pad they are on.
+            if (
+                not departure_request
+                and status.lineup_runway
+                and status.lineup_runway != runway
+                and isinstance(engine.state, dict)
+            ):
+                prev = str(engine.state.get("departure_runway") or "")
+                if prev != status.lineup_runway:
+                    atc_phrase.note_departure_runway(
+                        engine.state, status.lineup_runway
+                    )
+                    try:
+                        engine.save_state()
+                    except Exception:
+                        pass
+                runway = status.lineup_runway
+                # The step's drawn boxes were resolved for the old end.
+                # Score the pad they are actually lined up on.
+                if trigger is not None and trigger.zone:
+                    watch_zones = runway_position.zones_by_ref(
+                        airport, trigger.zone, runway
+                    )
+                status = tracker.evaluate(
+                    engine.config,
+                    airport,
+                    runway,
+                    callsign=callsign,
+                    opus=opus,
+                    watch=watch_zones or None,
+                    lock_runway=True,
+                )
             dist_nm = None
             need_dist = (
                 (trigger is not None and trigger.within_nm is not None)
@@ -9462,10 +9501,69 @@ class MissionPlanner(tk.Tk):
             ).pack(side=tk.LEFT, padx=(0, 6))
         self._fly_req_box.pack(fill=tk.X, padx=20, pady=(0, 8))
 
+    def _post_host_runway_request(self, request_key: str) -> None:
+        """Client runway buttons have to land on the Host, or Watch stays on the old end."""
+        client = getattr(self, "_atc_client", None)
+        if client is None:
+            return
+        rwy = atc_phrase.parse_runway_request_key(request_key) or ""
+        intent = (
+            "clear_runway_request"
+            if request_key == "clear_runway_request"
+            else "request_runway"
+        )
+        ch, _phase, _tmpl = self._fly_request_context()
+        slots: dict[str, Any] = {"channel": ch or "tower"}
+        if rwy:
+            slots["runway"] = rwy
+        match = voice_intent.Match(
+            intent=intent,
+            kind="request",
+            template="",
+            confidence=1.0,
+            slots=slots,
+            transcript=f"request runway {rwy}".strip(),
+            normalized=f"request runway {rwy}".strip(),
+        )
+
+        def work() -> None:
+            try:
+                result = client.post_intent(match)
+            except Exception as exc:  # noqa: BLE001
+                err = str(exc)
+                self._ui_call(lambda m=err: messagebox.showerror("Pilot request", m))
+                return
+
+            def done() -> None:
+                self._refresh_client_fly()
+                text = ""
+                if isinstance(result, dict):
+                    text = str(result.get("text") or "").strip()
+                    detail = result.get("detail")
+                    if not text and isinstance(detail, dict):
+                        text = str(detail.get("text") or "").strip()
+                if text and hasattr(self, "fly_log"):
+                    self.fly_log.insert(tk.END, f"TX  {text}\n")
+                    self.fly_log.see(tk.END)
+
+            self._ui_call(done)
+
+        threading.Thread(target=work, daemon=True).start()
+
     def _apply_fly_pilot_request(self, request_key: str, *, tx_ack: bool = True) -> None:
         """Apply Accept/Deny/Request — update takeoff mode and optionally TX Tower ack."""
         if request_key in self._FLY_SPLIT_KEYS:
             self._send_fly_split_request(request_key)
+            return
+        if (
+            self._atc_role() == "client"
+            and getattr(self, "_atc_client", None) is not None
+            and (
+                str(request_key).startswith("request_runway_")
+                or request_key == "clear_runway_request"
+            )
+        ):
+            self._post_host_runway_request(request_key)
             return
         try:
             ap = self._airport()

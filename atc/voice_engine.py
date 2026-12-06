@@ -831,6 +831,27 @@ def _execute_intent_body(
             intent, engine, airport, callsign, weather, match, opus=opus
         )
 
+    if intent == "clear_runway_request":
+        result = atc_phrase.apply_pilot_request(
+            "clear_runway_request",
+            mission=engine.mission,
+            state=engine.state,
+            airport=airport,
+            weather=weather,
+            opus=opus,
+            config=getattr(engine, "config", None),
+            phase=_pilot_request_phase(engine),
+        )
+        engine.save_state()
+        return _ack(
+            "clear_runway_request",
+            engine,
+            airport,
+            callsign,
+            runway=result.get("runway"),
+            match=match,
+        )
+
     if intent == "request_runway":
         runway = match.slots.get("runway")
         if not runway:
@@ -3423,8 +3444,15 @@ def _play_departure_ready(engine: Any, match: voice_intent.Match) -> dict[str, A
 
     Cleared takeoff is not voice-advanced by this call — that fires from the
     in-position runway zone, Play / Next, or the "in position" fallback.
+
+    "Holding short 03L, ready" keeps the lineup on 03L.
     """
-    del match  # intent routing only; play uses the flow cursor
+    try:
+        airport = engine.airport()
+    except Exception:
+        airport = None
+    if airport is not None:
+        _apply_runway_if_heard(engine, match, airport)
     if hasattr(engine, "prepare_takeoff_cursor"):
         engine.prepare_takeoff_cursor()
     steps = engine.steps

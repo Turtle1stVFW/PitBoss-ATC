@@ -3818,7 +3818,10 @@ def resolve_taxi_route(
 ) -> dict[str, str]:
     """
     Runway-dependent EOR / taxi via for Nellis-style fields.
-    21R → NW EOR via F, E; 03L → Alpha South via Foxtrot.
+    West ramp: 21R → NW EOR via F, E; 03L → Alpha South via Foxtrot.
+    Golf revetments (east): stay on Golf. 21L → NE EOR via Golf, Echo;
+    03R → SE EOR via Golf. A west runway from the east ramp still uses
+    the west EOR, but the route is Golf and holds short of the east runway.
 
     Landing exit goes to a landing EOR first (Alpha South after 21R), not
     straight to the ramp — request taxi to parking when done at the EOR.
@@ -3866,6 +3869,28 @@ def resolve_taxi_route(
         inbound = str(route.get("east_inbound_via") or "Alpha").strip() or "Alpha"
         if not landing_eor_via:
             landing_eor_via = inbound
+        # 11-250: revetment / LOLA aircraft use the east pads on Alpha (03)
+        # and Echo (21), reached on Golf. Crossing to the west runway still
+        # ends at the west EOR, but the taxi starts on Golf.
+        num = _runway_number(rwy) or 0
+        north_departure = 1 <= num <= 18
+        if runway_pair_side(rwy) == "east":
+            if north_departure:
+                eor = str(route.get("east_eor") or "SE EOR").strip() or "SE EOR"
+                outbound = (
+                    str(route.get("east_outbound_via") or "Golf").strip() or "Golf"
+                )
+            else:
+                eor = str(route.get("east_eor") or "NE EOR").strip() or "NE EOR"
+                outbound = (
+                    str(route.get("east_outbound_via") or "Golf, Echo").strip()
+                    or "Golf, Echo"
+                )
+        else:
+            outbound = str(
+                route.get("east_to_west_via")
+                or ("Golf, Alpha" if north_departure else "Golf, Echo")
+            ).strip() or ("Golf, Alpha" if north_departure else "Golf, Echo")
     if not outbound:
         outbound = legacy
     if not inbound:
@@ -4000,6 +4025,10 @@ _WEST_EOR_HINTS = (
 )
 _EAST_EOR_HINTS = (
     "east eor",
+    "ne eor",
+    "se eor",
+    "northeast eor",
+    "southeast eor",
     "g eor",
     "golf eor",
 )
@@ -4051,16 +4080,18 @@ def resolve_departure_cross(
     """
     Parallel the flight must cross to reach the assigned takeoff runway.
 
-    NW EOR is west of 21R. Takeoff 21L from there needs a Tower crossing
-    of 21R in the same clearance — Ground only holds short of that strip.
-    Already on the assigned runway → no cross.
+    NW EOR is west of 21R. Takeoff 21L from the west ramp needs a Tower
+    crossing of 21R — Ground only holds short of that strip. Golf
+    revetments are east of 21L: takeoff 21R from there holds short of 21L.
+    Already on the same side as the assigned runway → no cross.
     """
     rwy = normalize_runway(runway) or str(runway or "").strip().upper()
     if not rwy:
         return ""
     park = parking or resolve_parking(airport, opus=opus, config=config)
-    start_side = eor_field_side(airport, eor, parking=park)
-    if start_side == runway_pair_side(rwy):
+    park_side = parking_field_side(airport, park)
+    # Crossing follows where they start, not which pad the route names.
+    if park_side == runway_pair_side(rwy):
         return ""
     return _flip_runway_side(rwy) or ""
 
@@ -4241,7 +4272,10 @@ def _squadron_rule_hits(
             tokens = [str(t) for t in raw_match if str(t).strip()]
         for tok in tokens:
             t = tok.strip().casefold()
-            if t and t in hay:
+            # Whole words only: "8th" must not match "18th FS" / "28th FS".
+            if t and re.search(
+                rf"(?<![a-z0-9]){re.escape(t)}(?![a-z0-9])", hay
+            ):
                 scored.append((len(t), rule))
     scored.sort(key=lambda x: x[0], reverse=True)
     return scored
@@ -4946,6 +4980,7 @@ _SORTIE_STATE_CACHE_KEYS = (
     "vectors_active",
     "requested_runway",
     "requested_runway_scope",
+    "departure_runway",
     "active_takeoff_mode",
     "pending_takeoff_offer",
     "takeoff_offer_rolled",
@@ -5458,7 +5493,7 @@ _APPROACH_TOWER_REQUESTS: list[tuple[str, str]] = [
 _APPROACH_REQUEST_KEYS = frozenset(k for k, _ in _APPROACH_TOWER_REQUESTS)
 
 # Frequency-scoped pilot requests (extend per agency later).
-# Alternate-runway requests are appended dynamically from airport.instrument_runways.
+# Alternate-runway requests are appended from the ops pair and the instrument pair.
 # Tower rows are chosen by mission phase in pilot_requests_for_channel().
 _HANDOFF_REQUEST_TEMPLATES = frozenset({"departure_handoff", "center_handoff"})
 _DEPARTURE_HANDOFF_REQUESTS: list[tuple[str, str]] = [
@@ -5849,6 +5884,26 @@ def set_requested_runway(
         else:
             src.pop("requested_runway", None)
             src.pop("requested_runway_scope", None)
+    if isinstance(state, dict):
+        # The runway Ground already assigned stays on the departure until
+        # they ask for a different one or the sortie is reset. An approach
+        # request does not rewrite it.
+        if n and scope_key == "departure":
+            state["departure_runway"] = n
+        elif not n:
+            state.pop("departure_runway", None)
+    return n
+
+
+def note_departure_runway(
+    state: dict[str, Any] | None, runway: str | None
+) -> str | None:
+    """Remember the runway this departure was cleared for."""
+    if not isinstance(state, dict):
+        return None
+    n = normalize_runway(runway)
+    if n:
+        state["departure_runway"] = n
     return n
 
 
@@ -5946,10 +6001,28 @@ def pilot_requests_for_channel(
                     seen.add(k)
     except Exception:
         pass
-    # Alternate runway (e.g. 21L) — only when pilot requests it, or instrument use.
+    # Other ends they can ask for. Ops 03L/21R (ordnance / opposite direction)
+    # and the instrument pair 21L/03R. Hide the runway already assigned.
     if airport is not None and ch in _CHANNELS_WITH_RUNWAY_REQUESTS:
         seen = {k for k, _ in out}
-        for rwy in airport_instrument_runways(airport):
+        assigned = ""
+        if isinstance(state, dict):
+            assigned = (
+                requested_runway_applies(
+                    recovering=phase_key == "approach", state=state
+                )
+                or ""
+            )
+            if phase_key != "approach":
+                assigned = assigned or (
+                    normalize_runway(state.get("departure_runway")) or ""
+                )
+        pool: list[str] = []
+        for rwy in airport_ops_runways(airport) + airport_instrument_runways(airport):
+            if not rwy or rwy == assigned or rwy in pool:
+                continue
+            pool.append(rwy)
+        for rwy in pool:
             key = f"request_runway_{rwy}"
             if key in seen:
                 continue
@@ -12788,12 +12861,14 @@ def pick_departure_runway(
     2. Pilot-requested runway for this phase — a departure request stays on
        departure; only an approach-phase request pins the recovery runway
     3. Manual runway_override from Setup — honored as-is
-    4. 11-250: wind component > 10 kt → most aligned; else day calm-wind 21,
+    4. Departure runway already issued this sortie (taxi / lineup / takeoff)
+    5. 11-250: wind component > 10 kt → most aligned; else day calm-wind 21,
        or 2200L–0800L split (dep 03 / arr 21) from the CAOC mission clock
 
-    A runway coded on the filed Opus route (FLEX03L) names the departure for
-    phraseology only — the active runway is ATC's, so pilots wanting the other
-    end request it on the radio.
+    Once Ground has taxied them to 03L, Tower keeps 03L. A later wind or
+    night-window sample must not line them up on 21R. A runway coded on the
+    filed Opus route (FLEX03L) names the departure for phraseology only —
+    the active runway is ATC's, so pilots wanting the other end request it.
 
     Wind results snap to ops runways (21R / 03L), or to instrument
     runways (21L / 03R) only for instrument-approach phrases. Explicit
@@ -12818,6 +12893,11 @@ def pick_departure_runway(
         if override:
             print(f"Runway override: {override}")
             return override
+    if not recovering and isinstance(state, dict):
+        stuck = normalize_runway(state.get("departure_runway"))
+        if stuck:
+            print(f"Runway (departure clearance): {stuck}")
+            return stuck
 
     instrument = uses_instrument_runway(
         step=step, mission=mission, state=state, template=template
@@ -14367,6 +14447,21 @@ def build_template_text(
     alt = speak_altimeter(weather.altimeter_inhg or 29.92)
     wind = speak_wind(weather.wind_dir, weather.wind_speed_kt)
     taxi = resolve_taxi_route(airport, runway, opus=opus, config=config)
+    if (
+        commit
+        and isinstance(state, dict)
+        and template
+        in {
+            "taxi",
+            "hold_short",
+            "lineup",
+            "rolling_accept",
+            "clear_takeoff",
+            "clear_takeoff_intersection",
+            "clear_takeoff_rolling",
+        }
+    ):
+        note_departure_runway(state, runway)
     tower = airport.get("tower") or {"freq_mhz": 327.0}
     departure = airport.get("departure") or {"freq_mhz": 350.0}
     twr_local = speak_local_preset(airport, "tower")

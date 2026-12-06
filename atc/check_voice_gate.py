@@ -3868,6 +3868,116 @@ def extras() -> int:
     else:
         print(f"ground taxi 21R — {taxi_21r}")
 
+    # Ground's runway stays the departure runway. A later calm-wind 21
+    # sample must not line them up on the reciprocal.
+    st_stick: dict = {}
+    atc_phrase.build_template_text(
+        nellis, "taxi", "Fleece 1", wx_exit, "03L", state=st_stick
+    )
+    rwy_stuck = atc_phrase.pick_departure_runway(
+        nellis,
+        wx_exit,
+        None,
+        state=st_stick,
+        template="lineup",
+        local_minutes=13 * 60,
+    )
+    if rwy_stuck != "03L" or st_stick.get("departure_runway") != "03L":
+        print(f"  FAIL taxi to 03L must stick for lineup: {rwy_stuck} {st_stick}")
+        bad += 1
+    else:
+        print("departure runway sticks after taxi — 03L, not a later 21")
+    atc_phrase.apply_pilot_request(
+        "request_runway_03R", state=st_stick, phase="departure"
+    )
+    rwy_req = atc_phrase.pick_departure_runway(
+        nellis,
+        wx_exit,
+        None,
+        state=st_stick,
+        template="clear_takeoff",
+        local_minutes=13 * 60,
+    )
+    if rwy_req != "03R":
+        print(f"  FAIL a departure request must beat the taxi runway: {rwy_req}")
+        bad += 1
+    else:
+        print("departure request 03R beats the earlier 03L taxi")
+
+    rwy_btns = {
+        k
+        for k, _ in atc_phrase.pilot_requests_for_channel(
+            "tower",
+            {"departure_runway": "21R"},
+            airport=nellis,
+            phase="departure",
+            template="lineup",
+        )
+    }
+    if "request_runway_03L" not in rwy_btns or "request_runway_21R" in rwy_btns:
+        print(f"  FAIL Tower should offer 03L and not the assigned 21R: {rwy_btns}")
+        bad += 1
+    elif "request_runway_03R" not in rwy_btns:
+        print(f"  FAIL Tower should still offer instrument 03R: {rwy_btns}")
+        bad += 1
+    else:
+        print("runway requests — ops opposite 03L plus instrument 03R")
+
+    g_park = {"parking_override": "G Revetments"}
+    taxi_g_21r = atc_phrase.build_template_text(
+        nellis, "taxi", "Razor 1", wx_exit, "21R", config=g_park
+    ).lower()
+    if (
+        "golf" not in taxi_g_21r
+        or "echo" not in taxi_g_21r
+        or "hold short" not in taxi_g_21r
+        or "two one left" not in taxi_g_21r
+        or "foxtrot" in taxi_g_21r
+    ):
+        print(f"  FAIL Golf to 21R should be Golf Echo, hold short 21L: {taxi_g_21r}")
+        bad += 1
+    else:
+        print(f"ground taxi 21R from Golf — {taxi_g_21r}")
+    taxi_g_03l = atc_phrase.build_template_text(
+        nellis, "taxi", "Razor 1", wx_exit, "03L", config=g_park
+    ).lower()
+    if (
+        "golf" not in taxi_g_03l
+        or "alpha" not in taxi_g_03l
+        or "hold short" not in taxi_g_03l
+        or "zero tree right" not in taxi_g_03l
+        or "foxtrot" in taxi_g_03l
+    ):
+        print(f"  FAIL Golf to 03L should be Golf Alpha, hold short 03R: {taxi_g_03l}")
+        bad += 1
+    else:
+        print(f"ground taxi 03L from Golf — {taxi_g_03l}")
+    taxi_g_21l = atc_phrase.build_template_text(
+        nellis, "taxi", "Razor 1", wx_exit, "21L", config=g_park
+    ).lower()
+    if (
+        "golf" not in taxi_g_21l
+        or "echo" not in taxi_g_21l
+        or "northeast" not in taxi_g_21l
+        or "hold short" in taxi_g_21l
+    ):
+        print(f"  FAIL Golf to 21L should be NE EOR via Golf Echo, no cross: {taxi_g_21l}")
+        bad += 1
+    else:
+        print(f"ground taxi 21L from Golf — {taxi_g_21l}")
+    taxi_g_03r = atc_phrase.build_template_text(
+        nellis, "taxi", "Razor 1", wx_exit, "03R", config=g_park
+    ).lower()
+    if (
+        "golf" not in taxi_g_03r
+        or "southeast" not in taxi_g_03r
+        or "hold short" in taxi_g_03r
+    ):
+        print(f"  FAIL Golf to 03R should be SE EOR via Golf, no cross: {taxi_g_03r}")
+        bad += 1
+    else:
+        print(f"ground taxi 03R from Golf — {taxi_g_03r}")
+
     to_21l = atc_phrase.build_template_text(
         nellis, "clear_takeoff", "Razor 1", wx_exit, "21L", state={}
     ).lower()
@@ -4041,6 +4151,29 @@ def extras() -> int:
         bad += 1
     else:
         print("parking 64th AGRS -> G Revetments (east)")
+
+    # Whole-word squadron match: 18th FS is the aggressor ramp, not WOOL.
+    park_cases = {
+        "8th FS Wool": "WOOL Ramp",
+        "18th FS": "Aggressor Ramp",
+        "28th FS": "Ramp",
+        "561st FS": "Knight Ramp",
+        "469th FS": "Row 18",
+        "64th AGRS": "G Revetments",
+    }
+    for sq, want in park_cases.items():
+        got = atc_phrase.resolve_parking(nellis, squadron_name=sq)
+        if got != want:
+            print(f"  FAIL parking for {sq!r} should be {want!r}, got {got!r}")
+            bad += 1
+    if atc_phrase.parking_field_side(nellis, "Aggressor Ramp") != "west":
+        print("  FAIL Aggressor Ramp should be west of the field")
+        bad += 1
+    if atc_phrase.resolve_ops_callsign(nellis, squadron_name="18th FS") != "Aggressor Ops":
+        print("  FAIL 18th FS ops name should derive from its ramp")
+        bad += 1
+    else:
+        print("parking squadron match — whole words; 18th FS -> Aggressor Ramp")
 
     closer_hits = 0
     for _ in range(40):
