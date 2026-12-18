@@ -1194,11 +1194,16 @@ def tip_radio_channel(
     cfg = config or {}
     pending = str(pending_contact or "").strip().lower()
     selected = channel_for_tuned_freq(airport, cfg, state=state)
+    field = frozenset({"ops", "delivery", "ground", "tower", "departure"})
+    # A range / C2 radio the pilot actually keyed wins over the preflight
+    # Ops lock. Otherwise a client that never saw Ops start keeps painting
+    # "codes after parking" while Fatness is the TX radio.
+    if selected and selected not in field and selected != "other":
+        return selected
     # Preflight: Ops owns the card until start. Delivery keyed early must not
     # remount Clearance or tip "tune Ops" in a loop.
     if not ops_start_done:
         return "ops"
-    field = frozenset({"ops", "delivery", "ground", "tower", "departure"})
     if (
         pending
         and pending in field

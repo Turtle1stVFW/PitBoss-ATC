@@ -208,6 +208,8 @@ def retune_destination(
     here_l = (here or "").strip().lower()
     cursor_l = (cursor or "").strip().lower()
     pending_l = (pending or "").strip().lower()
+    if here_l in ("fatness_63", "fatness_64"):
+        return ""
     if here_l == "ops" and not ops_start_done:
         return ""
     if pending_l and pending_l != here_l:

@@ -2204,6 +2204,24 @@ def extras() -> int:
             f"  FAIL before start, tip must stay Ops even with Delivery keyed, got {tip_pre!r}"
         )
         bad += 1
+    fatness_bank = srs_radio_mod.RadioState(
+        source="srs",
+        freqs_mhz=[288.8, 251.0],
+        selected_mhz=288.8,
+        fresh=True,
+    )
+    tip_fat = srs_radio_mod.tip_radio_channel(
+        ap,
+        {},
+        pending_contact="ops",
+        ops_start_done=False,
+        state=fatness_bank,
+    )
+    if tip_fat != "fatness_64":
+        print(
+            f"  FAIL Fatness tune must own the card without Ops start, got {tip_fat!r}"
+        )
+        bad += 1
     cue_flight = voice_intent.cue_channel(
         mission_phase="flight",
         cursor_channel="blackjack",
