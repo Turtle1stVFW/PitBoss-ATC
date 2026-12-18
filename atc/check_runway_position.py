@@ -921,6 +921,48 @@ def check_trigger_timing() -> int:
     else:
         print(f"approach clearance gap — from end of TX (est {dur:.0f}s speech)")
 
+    # Near the IAF the pause used to be cancelled, so Expect and "cleared"
+    # landed a couple of seconds apart and the readback walked on the clearance.
+    near = dict(st_gap)
+    near["last_tx_confirmed"] = True
+    near["last_tx_at"] = time.time() - 20.0
+    near["last_tx_end_at"] = time.time() - 1.0
+    ready_near_gap, wait_near_gap = atc_phrase.approach_clearance_auto_ready(
+        airport=None, state=near
+    )
+    near["last_tx_end_at"] = time.time() - (atc_phrase.APPROACH_CLEARANCE_GAP_S + 1.0)
+    ready_near_done, _ = atc_phrase.approach_clearance_auto_ready(
+        airport=None, state=near
+    )
+    if ready_near_gap or "clearance in" not in wait_near_gap.lower():
+        print(f"  FAIL near-IAF Expect must still leave a readback gap: {wait_near_gap}")
+        bad += 1
+    elif not ready_near_done:
+        print("  FAIL near-IAF clearance should arm after the gap")
+        bad += 1
+    else:
+        print(
+            f"approach clearance gap — kept inside 12 NM "
+            f"({atc_phrase.APPROACH_CLEARANCE_GAP_S:.0f}s after Expect)"
+        )
+
+    # A short spoken estimate must not eat a confirmed finish. 18s of speech
+    # with an ~11s estimate used to leave ~0s of an 8s gap.
+    long_end = t0
+    long_start = long_end - 18.0
+    confirmed = {
+        "last_tx_at": long_start,
+        "last_tx_end_at": long_end,
+        "last_tx_text": long,
+        "last_tx_confirmed": True,
+    }
+    left_real = atc_phrase.radio_gap_remaining(confirmed, 8.0, now=long_end + 2.0)
+    if left_real < 5.0:
+        print(f"  FAIL confirmed end must keep the gap (got {left_real:.1f}s)")
+        bad += 1
+    else:
+        print(f"radio gap — confirmed finish keeps the pause ({left_real:.0f}s left)")
+
     if not tracker.fire_once("fire:a:21R") or tracker.fire_once("fire:a:21R"):
         print("  FAIL a step should fire once per sortie")
         bad += 1

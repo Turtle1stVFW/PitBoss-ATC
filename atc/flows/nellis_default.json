@@ -244,6 +244,52 @@
       "hold": true
     },
     {
+      "id": "fatness64_checkin",
+      "phase": "flight",
+      "label": "Fatness 64 check-in",
+      "channel": "fatness_64",
+      "mode": "tts",
+      "template": "fatness_check_in",
+      "file": null,
+      "enabled": true,
+      "text": null
+    },
+    {
+      "id": "fatness64_checkout",
+      "phase": "flight",
+      "label": "Fatness 64 checkout \u2192 Blackjack",
+      "channel": "fatness_64",
+      "mode": "tts",
+      "template": "fatness_check_out",
+      "file": null,
+      "enabled": true,
+      "text": null,
+      "handoff_channel": "blackjack"
+    },
+    {
+      "id": "fatness63_checkin",
+      "phase": "flight",
+      "label": "Fatness 63 check-in",
+      "channel": "fatness_63",
+      "mode": "tts",
+      "template": "fatness_check_in",
+      "file": null,
+      "enabled": true,
+      "text": null
+    },
+    {
+      "id": "fatness63_checkout",
+      "phase": "flight",
+      "label": "Fatness 63 checkout \u2192 Blackjack",
+      "channel": "fatness_63",
+      "mode": "tts",
+      "template": "fatness_check_out",
+      "file": null,
+      "enabled": true,
+      "text": null,
+      "handoff_channel": "blackjack"
+    },
+    {
       "id": "bj_range_exit",
       "phase": "flight",
       "label": "Blackjack range exit \u2192 Control",

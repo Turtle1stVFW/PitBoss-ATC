@@ -1157,6 +1157,32 @@ def _execute_intent_body(
             if rwy:
                 result["runway"] = rwy
             return result
+        if intent in ("fatness_check_in", "fatness_check_out") or match.template in (
+            "fatness_check_in",
+            "fatness_check_out",
+        ):
+            ch = _resolve_tx_channel(engine, airport, match)
+            if ch not in ("fatness_63", "fatness_64"):
+                ch = "fatness_64"
+            checking_out = intent == "fatness_check_out" or match.template == "fatness_check_out"
+            # Both ranges share one template. Transmit on the channel they
+            # addressed or tuned — do not play the first Fatness step in the flow.
+            if checking_out:
+                text = atc_phrase.build_fatness_check_out(callsign, ch)
+                result = _transmit(
+                    engine, airport, text, ch, template="fatness_check_out"
+                )
+                if isinstance(getattr(engine, "state", None), dict):
+                    engine.state.pop("fatness_checked_in", None)
+                if result.get("action") == "transmit":
+                    _schedule_bandsaw_advance(engine)
+                return result
+            wx = atc_phrase.range_weather(engine.config, weather)
+            picture = atc_phrase.fatness_picture(engine.state, ch, commit=True)
+            text = atc_phrase.build_fatness_check_in(callsign, ch, wx, picture)
+            if isinstance(getattr(engine, "state", None), dict):
+                engine.state["fatness_checked_in"] = ch
+            return _transmit(engine, airport, text, ch, template="fatness_check_in")
         # Bandsaw check-in: reply on Bandsaw. Do not seek the shared flight
         # cursor — other seats and the Host Fly stay where the package is.
         # Picture / dope / declare follow the live Bandsaw radio instead.
@@ -2385,7 +2411,7 @@ def execute_ops_action(
         )
         ops_mod.mark_codes_done(state)
         text = ops_mod.build_status_reply(
-            callsign,
+            reply_cs,
             sortie,
             airport=ap,
             when=when,
@@ -2404,6 +2430,11 @@ def execute_ops_action(
         if codes:
             ops_mod.merge_pending_codes(state, codes)
         pending_now = ops_mod._codes_from_pending(state.get(ops_mod._CODES_PENDING_KEY))
+        # Answer the ship that called. Any dash can report without a split;
+        # the flight callsign stays on the sortie record.
+        reply_cs = ops_mod.single_ship_callsign(
+            transcript, codes, fallback=callsign
+        )
         # "No change" / "no codes" is the after-landing call. Finish the clock
         # even when the codes were already copied in flight.
         if closeout:
@@ -2412,7 +2443,7 @@ def execute_ops_action(
         # themselves come on the next call.
         if not codes and ops_mod.is_airborne_codes_checkin(transcript):
             text = ops_mod.build_go_with_codes(
-                callsign, airport=ap, opus=opus, config=config
+                reply_cs, airport=ap, opus=opus, config=config
             )
             if hasattr(engine, "save_state"):
                 engine.save_state()
@@ -2427,7 +2458,7 @@ def execute_ops_action(
         # is still airborne. Time now / total time waits for "no change"
         # or "no codes".
         text = ops_mod.build_inflight_codes_ack(
-            callsign, airport=ap, words=words, opus=opus, config=config
+            reply_cs, airport=ap, words=words, opus=opus, config=config
         )
         if hasattr(engine, "save_state"):
             engine.save_state()
@@ -2900,13 +2931,17 @@ def _advance_past_bandsaw(engine: Any) -> None:
     """Move the cursor past consecutive optional C2 steps (Bandsaw / Joshua)."""
     steps = list(engine.steps or [])
     idx = int(engine.state.get("index") or 0)
-    skip_ch = frozenset({"bandsaw", "joshua"})
+    skip_ch = frozenset({"bandsaw", "joshua", "fatness_63", "fatness_64"})
     while idx < len(steps):
         step = steps[idx]
         ch = str(step.get("channel") or "").lower()
         tmpl = str(step.get("template") or "")
         if ch in skip_ch or (
-            (tmpl.startswith("bandsaw_") or tmpl.startswith("joshua_"))
+            (
+                tmpl.startswith("bandsaw_")
+                or tmpl.startswith("joshua_")
+                or tmpl.startswith("fatness_")
+            )
             and not voice_intent.step_is_authored(step)
         ):
             idx += 1

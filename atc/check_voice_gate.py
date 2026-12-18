@@ -59,6 +59,32 @@ CASES = [
     ("Bandsaw, Fleece 1, checking out", "bandsaw", "flight", True, "bandsaw_check_out"),
     ("Bandsaw, Fleece 1, switch Blackjack", "bandsaw", "flight", True, "bandsaw_check_out"),
     ("Bandsaw, Fleece 1, checking out, contact Blackjack", "bandsaw", "flight", True, "bandsaw_check_out"),
+    # Fatness range net — short check-in, playtime checkout, not Blackjack.
+    ("Fatness 64, Fleece 1", "fatness_64", "flight", True, "fatness_check_in"),
+    ("Fatness 64, Fleece 1, request clearance on", "fatness_64", "flight", True, "fatness_check_in"),
+    ("Fatness sixty three, Fleece 1, checking in", "fatness_63", "flight", True, "fatness_check_in"),
+    ("Fatness six four, Fleece 1", "fatness_64", "flight", True, "fatness_check_in"),
+    ("Fatness six-four, Fleece 1, request clearance on", "blackjack", "flight", True, "fatness_check_in"),
+    ("Fatness six three, Fleece 1, checking in", "fatness_63", "flight", True, "fatness_check_in"),
+    ("Fatness six-three, Fleece 1, playtime complete", "fatness_63", "flight", True, "fatness_check_out"),
+    ("Fatness 64, Fleece 1", "blackjack", "flight", True, "fatness_check_in"),
+    (
+        "Fatness 64, Fleece 1, playtime complete, switches safe, request range exit",
+        "fatness_64",
+        "flight",
+        True,
+        "fatness_check_out",
+    ),
+    ("Fatness 63, Fleece 1, playtime complete", "fatness_63", "flight", True, "fatness_check_out"),
+    # Whisper: double-t Fatness, and the number as "6-4".
+    (
+        "Fattness, 6-4, burner two, checking in",
+        "blackjack",
+        "flight",
+        True,
+        "fatness_check_in",
+    ),
+    ("checking in", "fatness_63", "flight", True, "fatness_check_in"),
     # Whisper often hears Bandsaw as ANSA / and saw / bansaw
     ("ANSA, Fleece 1, checking in", "bandsaw", "flight", True, "bandsaw_check_in"),
     ("ANSA, Fleece 1, checking out", "bandsaw", "flight", True, "bandsaw_check_out"),
@@ -1762,6 +1788,44 @@ def extras() -> int:
         bad += 1
     else:
         print("element callsign — 1.1 is lead; 1.2 stays flight talk")
+
+    # Any dash can call Ops without a split. The lead's seat must not
+    # throw "Fleece 1-2, code 1" out as flight chatter.
+    ops_dash = voice_intent.evaluate(
+        "Knight Ops, Fleece 1-2, code 1",
+        channel="blackjack",
+        phase="flight",
+        callsign=CALLSIGN,
+        seat=1,
+        tuned_channel="ops",
+        cursor_channel="blackjack",
+    )
+    ops_noseat = voice_intent.evaluate(
+        "Knight Ops, Fleece 1-2, code 1",
+        channel="ops",
+        phase="flight",
+        callsign=CALLSIGN,
+        tuned_channel="ops",
+    )
+    ops_chatter = voice_intent.evaluate(
+        "Two, go button five",
+        channel="ops",
+        phase="flight",
+        callsign=CALLSIGN,
+        seat=1,
+        tuned_channel="ops",
+    )
+    if not ops_dash.fired or ops_dash.match.intent != "ops_status":
+        print(f"  FAIL dash-2 Ops codes on the lead seat: {ops_dash.describe()}")
+        bad += 1
+    elif not ops_noseat.fired or ops_noseat.match.intent != "ops_status":
+        print(f"  FAIL dash-2 Ops codes without a seat: {ops_noseat.describe()}")
+        bad += 1
+    elif ops_chatter.fired:
+        print(f"  FAIL intra-flight talk on Ops freq must stay quiet: {ops_chatter.describe()}")
+        bad += 1
+    else:
+        print("ops codes — any dash, no split required")
 
     dash3_pic = voice_intent.evaluate(
         "Blackjack, Fleece 1.3, request picture",
@@ -10017,6 +10081,96 @@ def agency_sandbox() -> int:
     return bad
 
 
+def fatness_phrases() -> int:
+    """Creech weather, a stable target picture, and the Blackjack handoff."""
+    import agencies
+    import atc_phrase
+
+    bad = 0
+    raw = "KINS 181853Z 27012G18KT 10SM CLR 29/05 A2995"
+    wx = atc_phrase.parse_metar(raw)
+    if wx.wind_gust_kt != 18 or abs((wx.altimeter_inhg or 0) - 29.95) > 0.001:
+        bad += 1
+        print(f"FAIL fatness METAR gust/altimeter — gust={wx.wind_gust_kt} alt={wx.altimeter_inhg}")
+    else:
+        print("fatness METAR — gust and altimeter")
+    for _ in range(12):
+        picture = atc_phrase.roll_fatness_picture()
+        if not (picture["east_circle"] or picture["west_circle"]):
+            bad += 1
+            print("FAIL fatness picture — no circle")
+            break
+        if not (picture["east_pit"] or picture["west_pit"]):
+            bad += 1
+            print("FAIL fatness picture — no pit")
+            break
+    else:
+        print("fatness picture — circle and pit")
+    state: dict = {}
+    text = atc_phrase.build_template_text(
+        {"icao": "KLSV", "name": "Nellis"},
+        "fatness_check_in",
+        CALLSIGN,
+        wx,
+        "21L",
+        channel="fatness_64",
+        state=state,
+        config={},
+        commit=True,
+    )
+    alt = atc_phrase.speak_altimeter(29.95)
+    low = text.lower()
+    if (
+        "fatness six four" not in low
+        or alt not in low
+        or "gusts to" not in low
+        or "circle" not in low
+        or "strafe pit" not in low
+        or "no conflicting traffic" not in low
+    ):
+        bad += 1
+        print(f"FAIL fatness check-in text — {text}")
+    else:
+        print("fatness check-in — altimeter, gusts, circle, pit")
+    again = atc_phrase.build_template_text(
+        {"icao": "KLSV", "name": "Nellis"},
+        "fatness_check_in",
+        CALLSIGN,
+        wx,
+        "21L",
+        channel="fatness_64",
+        state=state,
+        config={},
+        commit=False,
+    )
+    if again != text:
+        bad += 1
+        print("FAIL fatness picture reshuffled on say again")
+    else:
+        print("fatness picture — stable")
+    out = atc_phrase.build_fatness_check_out(CALLSIGN, "fatness_63")
+    if "Fatness six three" not in out or "Blackjack" not in out or "range board" not in out:
+        bad += 1
+        print(f"FAIL fatness checkout — {out}")
+    else:
+        print("fatness checkout — scores and Blackjack")
+    steps = [
+        {"id": "bj", "channel": "blackjack", "template": "bj_check_in", "enabled": True},
+        {"id": "f64", "channel": "fatness_64", "template": "fatness_check_in", "enabled": True},
+        {"id": "f64o", "channel": "fatness_64", "template": "fatness_check_out", "enabled": True},
+        {"id": "exit", "channel": "blackjack", "template": "bj_range_exit", "enabled": True},
+    ]
+    shown = agencies.display_step_for_agency(
+        steps, "blackjack", cursor_index=0, last_tx_template="fatness_check_out"
+    )
+    if not shown or shown.get("template") != "bj_range_exit":
+        bad += 1
+        print(f"FAIL fatness handoff — {shown}")
+    else:
+        print("fatness handoff — Blackjack range exit")
+    return bad
+
+
 def main() -> int:
     failures = 0
     for transcript, channel, mission_phase, should_fire, want in CASES:
@@ -10043,6 +10197,7 @@ def main() -> int:
     failures += custom_agency_behavior()
     failures += instruction_readback_echo()
     failures += agency_sandbox()
+    failures += fatness_phrases()
     return 1 if failures else 0
 
 

@@ -125,6 +125,8 @@ CHANNEL_COLORS = {
     "ops": "#ff9e64",
     "tanker": "#f5c2e7",
     "other": "#c0caf5",
+    "fatness_64": "#e0af68",
+    "fatness_63": "#ff9e64",
 }
 
 
@@ -964,8 +966,14 @@ class MissionPlanner(tk.Tk):
         #   otherwise → cursor step
         gate_step = step
         gate_channel = None
-        if pending_ch and tuned and pending_ch != tuned:
+        if (
+            pending_ch
+            and tuned
+            and pending_ch != tuned
+            and tuned not in ("fatness_63", "fatness_64")
+        ):
             # Ops start → Delivery, Tower handoff → Departure, etc.
+            # A Fatness tune still shows that range, even if a handoff is pending.
             gate_channel = pending_ch
             gate_step = None
         elif tuned and tuned in (
@@ -978,6 +986,8 @@ class MissionPlanner(tk.Tk):
             "center",
             "control_east",
             "control_west",
+            "fatness_63",
+            "fatness_64",
         ):
             try:
                 import agencies as agencies_mod
@@ -1141,6 +1151,8 @@ class MissionPlanner(tk.Tk):
                     f"(≤{atc_phrase.control_handoff_nm(self.config_data):g} NM)"
                 )
             elif tmpl == "bandsaw_check_out":
+                handoff = "  →  Blackjack"
+            elif tmpl == "fatness_check_out":
                 handoff = "  →  Blackjack"
             elif tmpl == "climb_cruise":
                 handoff = "  →  cruise (≥10 NM, if radar stayed at the initial)"
@@ -2316,7 +2328,8 @@ class MissionPlanner(tk.Tk):
             tracker.pending_latch = latch
             return step_id, waiting
 
-        # Approach clearance: auto after check-in (short radio gap), while still
+        # Approach clearance: auto after check-in, once Expect has finished and
+        # the radio gap has elapsed (room for the readback), while still
         # inbound to the IAF / VFR exit — not a field-NM or drawn-zone gate.
         if tmpl in ("approach_procedure", "approach_iaf"):
             ready, waiting = atc_phrase.approach_clearance_auto_ready(
@@ -10602,6 +10615,8 @@ class MissionPlanner(tk.Tk):
                         "center",
                         "control_east",
                         "control_west",
+                        "fatness_63",
+                        "fatness_64",
                     ):
                         sandbox = True
                 except Exception:
@@ -10659,7 +10674,11 @@ class MissionPlanner(tk.Tk):
                 # Do not replace NATCF East/West with the live polygon — that
                 # fought the handoff ATC just read and the UHF they switched to.
                 hero_ch = live_ch
-                if pending_ch and live_ch != pending_ch:
+                if (
+                    pending_ch
+                    and live_ch != pending_ch
+                    and live_ch not in ("fatness_63", "fatness_64")
+                ):
                     hero_ch = pending_ch
                     switch_to = True
                 elif not hero_ch:
