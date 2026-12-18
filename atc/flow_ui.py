@@ -10587,16 +10587,30 @@ class MissionPlanner(tk.Tk):
             manual_park = bool(
                 (getattr(self.engine, "state", None) or {}).get("manual_step_view")
             )
-            if manual_park:
+            tuned_now = ""
+            try:
+                tuned_now = (
+                    srs_radio.channel_for_tuned_freq(
+                        self.engine.airport(), self.config_data
+                    )
+                    or ""
+                ).strip().lower()
+            except Exception:
+                tuned_now = ""
+            # Arrows park the timeline, but a Fatness tune still opens that
+            # range card instead of leaving Approach (or Tower) on the hero.
+            if manual_park and tuned_now not in ("fatness_63", "fatness_64"):
                 sandbox = False
             # Ops is not a timeline step — without this, a custom Plan (Untitled)
             # keeps painting Delivery over the Ops radio the pilot just selected.
             # Same for C2 side trips (Bandsaw while Blackjack holds the cursor).
             # Do not re-open sandbox while hand-parked — that painted YOU ARE ON /
             # ON FREQ over STEP N and made ◀ ▶ look dead on Host/Client.
-            if not sandbox and not manual_park:
+            if not sandbox and (
+                not manual_park or tuned_now in ("fatness_63", "fatness_64")
+            ):
                 try:
-                    live_tune = (
+                    live_tune = tuned_now or (
                         srs_radio.channel_for_tuned_freq(
                             self.engine.airport(), self.config_data
                         )

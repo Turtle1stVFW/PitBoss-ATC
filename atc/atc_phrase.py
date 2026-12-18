@@ -8498,31 +8498,94 @@ def fatness_picture(state: dict[str, Any] | None, channel: str, *, commit: bool)
     return picture
 
 
-def speak_fatness_targets(picture: dict[str, Any]) -> str:
-    bits: list[str] = []
+def _pick_line(options: tuple[str, ...], pick: random.Random) -> str:
+    return options[int(pick.random() * len(options)) % len(options)]
+
+
+def speak_fatness_targets(picture: dict[str, Any], pick: random.Random | None = None) -> str:
+    """One wording of the live circles and pits, plus the range-entry close.
+
+    The picture stores the sentence so Say again does not rewrite it.
+    """
+    saved = str(picture.get("targets_line") or "").strip()
+    if saved:
+        return saved
+    roll = pick or random
     east_c = bool(picture.get("east_circle"))
     west_c = bool(picture.get("west_circle"))
     if east_c and west_c:
-        bits.append(
-            "East circle is active for left-hand pattern, "
-            "west circle for right-hand pattern"
+        circles = _pick_line(
+            (
+                "East circle is up for left-hand pattern, west circle for right-hand",
+                "Both circles are hot. Left traffic on the east, right traffic on the west",
+                "You've got the east circle, left-hand, and the west circle, right-hand",
+            ),
+            roll,
         )
     elif east_c:
-        bits.append("East circle is active for left-hand pattern")
-    elif west_c:
-        bits.append("West circle is active for right-hand pattern")
+        circles = _pick_line(
+            (
+                "East circle is your target, left-hand pattern. West circle is cold",
+                "Work the east circle, left traffic. West is cold",
+                "East circle only, left-hand. Stay off the west",
+            ),
+            roll,
+        )
+    else:
+        circles = _pick_line(
+            (
+                "West circle is your target, right-hand pattern. East circle is cold",
+                "Work the west circle, right traffic. East is cold",
+                "West circle only, right-hand. Stay off the east",
+            ),
+            roll,
+        )
     east_p = bool(picture.get("east_pit"))
     west_p = bool(picture.get("west_pit"))
     if east_p and west_p:
-        bits.append("east and west strafe pits are hot")
+        pits = _pick_line(
+            (
+                "Both strafe pits are hot",
+                "East and west pits are open",
+                "You can use either strafe pit",
+            ),
+            roll,
+        )
     elif east_p:
-        bits.append("east strafe pit is hot")
-    elif west_p:
-        bits.append("west strafe pit is hot")
+        pits = _pick_line(
+            (
+                "East strafe pit is hot, west pit is cold",
+                "Strafe is the east pit only",
+                "East pit is up. Leave the west pit alone",
+            ),
+            roll,
+        )
+    else:
+        pits = _pick_line(
+            (
+                "West strafe pit is hot, east pit is cold",
+                "Strafe is the west pit only",
+                "West pit is up. Leave the east pit alone",
+            ),
+            roll,
+        )
+    laser = ""
     if picture.get("laser"):
-        bits.append("laser hot")
-    bits.append("No conflicting traffic, report initial")
-    return ". ".join(bits) + "."
+        laser = _pick_line(
+            (" Laser is hot.", " You're cleared laser.", " Laser's up."),
+            roll,
+        )
+    close = _pick_line(
+        (
+            "Fatness will record your scores. Cleared entry. Check out with me when you're finished",
+            "I'll record the scores. You're cleared in. Check out with me when you're done",
+            "Scores get recorded here. Cleared entry. Give me a checkout when you wrap up",
+        ),
+        roll,
+    )
+    line = f"{circles}. {pits}.{laser} {close}."
+    picture["targets_line"] = line
+    return line
 
 
 def speak_fatness_wind(weather: Weather) -> str:

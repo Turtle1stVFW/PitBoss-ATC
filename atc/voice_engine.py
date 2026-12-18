@@ -2931,6 +2931,18 @@ def _advance_past_bandsaw(engine: Any) -> None:
     """Move the cursor past consecutive optional C2 steps (Bandsaw / Joshua)."""
     steps = list(engine.steps or [])
     idx = int(engine.state.get("index") or 0)
+    # Still on the field. A range checkout must not skip the rest of the
+    # sortie and land the card on Approach.
+    bj_i = next(
+        (
+            i
+            for i, row in enumerate(steps)
+            if str(row.get("template") or "") == "bj_check_in"
+        ),
+        None,
+    )
+    if bj_i is not None and idx < bj_i:
+        return
     skip_ch = frozenset({"bandsaw", "joshua", "fatness_63", "fatness_64"})
     while idx < len(steps):
         step = steps[idx]

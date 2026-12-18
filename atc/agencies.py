@@ -1068,6 +1068,10 @@ def resolve(
         return remapped
     if addr:
         return addr
+    # Range net is a side trip on its own UHF, including while the cursor
+    # is still on Tower or has already walked to Approach.
+    if tun in ("fatness_63", "fatness_64"):
+        return tun
     # Preflight backup radio: OPS answers on the ramp before Delivery.
     if tun == "ops":
         return "ops"

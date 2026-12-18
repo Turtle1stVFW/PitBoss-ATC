@@ -10124,9 +10124,12 @@ def fatness_phrases() -> int:
         "fatness six four" not in low
         or alt not in low
         or "gusts to" not in low
-        or "circle" not in low
-        or "strafe pit" not in low
-        or "no conflicting traffic" not in low
+        or         "circle" not in low
+        or "pit" not in low
+        or "cleared" not in low
+        or "check out" not in low
+        or "score" not in low
+        or "report initial" in low
     ):
         bad += 1
         print(f"FAIL fatness check-in text — {text}")
