@@ -2371,6 +2371,123 @@ def test_client_sends_its_own_fix() -> list[str]:
     return fails
 
 
+def _solo_engine(callsign: str, flight_id: int) -> flow_engine.FlowEngine:
+    cfg = _host_config()
+    cfg["callsign_override"] = callsign
+    cfg["opus_flight_id"] = flight_id
+    cfg["dry_run"] = True
+    cfg["takeoff_offer_chance"] = 0
+    eng = flow_engine.FlowEngine(
+        config=cfg,
+        persist_state=False,
+        mission=copy.deepcopy(MISSION),
+        airports=AIRPORTS,
+    )
+    eng.flow_key = f"flight:{flight_id}"
+    return eng
+
+
+def _seek_template(engine: flow_engine.FlowEngine, template: str) -> None:
+    for i, step in enumerate(engine.steps):
+        if str(step.get("template") or "") == template:
+            engine.seek(i)
+            return
+    raise AssertionError(f"no step {template}")
+
+
+def test_departure_runway_sequencing() -> list[str]:
+    """Second flight holds short until the first is cleared and rolling."""
+    fails: list[str] = []
+    lead = _solo_engine("Fleece 1", 101)
+    trail = _solo_engine("Viper 3", 202)
+    lead.state["departure_runway"] = "21R"
+    trail.state["departure_runway"] = "21R"
+    lead.list_departure_peers = lambda: [trail]
+    trail.list_departure_peers = lambda: [lead]
+    _seek_template(lead, "lineup")
+    _seek_template(trail, "lineup")
+    first = lead.play_id("twr_lineup")
+    if "line up" not in str(first.get("text") or "").lower():
+        fails.append(f"lead should get LUAW: {first}")
+        return fails
+    second = trail.play_id("twr_lineup")
+    text = str(second.get("text") or "")
+    if "hold short" not in text.lower() or "Tower" not in text:
+        fails.append(f"trail should hold short on Tower: {second}")
+    if "line up" in text.lower() or "rolling" in text.lower():
+        fails.append(f"trail must not LUAW or rolling while pad occupied: {text}")
+    if not trail.state.get("departure_hold_short"):
+        fails.append("trail should remember departure_hold_short")
+    if str((trail.current_step() or {}).get("template") or "") != "lineup":
+        fails.append(f"trail cursor should stay on lineup: {trail.current_step()}")
+    lead.state["last_tx_template"] = "clear_takeoff"
+    trail.state.pop("awaiting_readback", None)
+    trail.state["last_tx_at"] = 0.0
+    released = trail.maybe_release_departure_hold()
+    rel_text = str((released or {}).get("text") or "")
+    if "line up" not in rel_text.lower():
+        fails.append(f"after takeoff clearance trail should auto LUAW: {released}")
+    other = _solo_engine("Bones 2", 303)
+    other.state["departure_runway"] = "03L"
+    other.list_departure_peers = lambda: [lead]
+    lead.state["last_tx_template"] = "lineup"
+    lead.state["departure_runway"] = "21R"
+    _seek_template(other, "lineup")
+    other_tx = other.play_id("twr_lineup")
+    if "line up" not in str(other_tx.get("text") or "").lower():
+        fails.append(f"different runway must not hold short: {other_tx}")
+    same = _solo_engine("Fleece 1", 101)
+    same.flow_key = lead.flow_key
+    same.state["departure_runway"] = "21R"
+    same.list_departure_peers = lambda: [lead]
+    lead.state["last_tx_template"] = "lineup"
+    _seek_template(same, "lineup")
+    wing = same.play_id("twr_lineup")
+    if "hold short" in str(wing.get("text") or "").lower():
+        fails.append(f"same-flight wingman must not hold short: {wing}")
+    return fails
+
+
+def test_sfo_does_not_cross_flights() -> list[str]:
+    """One flight on SFO must not send another flight's on-the-go to High Key."""
+    fails: list[str] = []
+    sfo = _solo_engine("Dagger 1", 404)
+    other = _solo_engine("Fleece 1", 101)
+    atc_phrase.assign_sfo_plan(
+        AIRPORTS["nellis"],
+        recovery="sfo_overhead",
+        runway="21R",
+        mission=sfo.mission,
+        state=sfo.state,
+    )
+    other.state["active_recovery"] = "tactical_overhead"
+    other.state["approach_plan"] = {"pattern": "tactical_overhead", "runway": "21R"}
+    other.state["awaiting_on_the_go"] = True
+    other.state["landing_intent"] = "low_approach"
+    other.state["last_tx_template"] = "clear_land"
+    text = atc_phrase.build_go_around(
+        AIRPORTS["nellis"],
+        "Fleece 1",
+        "21R",
+        mission=other.mission,
+        state=other.state,
+    )
+    if "high key" in text.lower():
+        fails.append(f"non-SFO flight got High Key: {text}")
+    if str(sfo.mission.get("active_recovery") or "") == "sfo_overhead":
+        fails.append("SFO must not stamp the session mission recovery")
+    sfo_text = atc_phrase.build_go_around(
+        AIRPORTS["nellis"],
+        "Dagger 1",
+        "21R",
+        mission=sfo.mission,
+        state=sfo.state,
+    )
+    if "high key" not in sfo_text.lower():
+        fails.append(f"real SFO on-the-go should report High Key: {sfo_text}")
+    return fails
+
+
 def test_host_config_not_polluted_by_client_flight() -> list[str]:
     """
     Host Fly shares its config dict with host_engine. unique_flow_sessions must
@@ -2484,6 +2601,8 @@ def main() -> int:
         test_seat_position_beats_host_feed,
         test_client_sends_its_own_fix,
         test_host_config_not_polluted_by_client_flight,
+        test_departure_runway_sequencing,
+        test_sfo_does_not_cross_flights,
     )
     bad = 0
     for fn in tests:

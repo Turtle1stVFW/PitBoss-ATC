@@ -54,6 +54,7 @@ import install_dcs_radio_export  # noqa: E402
 import mic_capture  # noqa: E402
 import runway_position  # noqa: E402
 import srs_radio  # noqa: E402
+import user_keywords  # noqa: E402
 import voice_actions  # noqa: E402
 import voice_engine  # noqa: E402
 import voice_intent  # noqa: E402
@@ -158,6 +159,10 @@ class MissionPlanner(tk.Tk):
         app_diag.ensure_started()
         app_diag.checkpoint("ui_construct")
 
+        try:
+            user_keywords.harvest_flows()
+        except OSError:
+            pass
         self.engine = flow_engine.FlowEngine()
         self.mission = flow_engine.normalize_mission_to_steps(self.engine.mission)
         self.engine.mission = self.mission
@@ -1588,6 +1593,10 @@ class MissionPlanner(tk.Tk):
             self.fly_position.set(self._watch_off_position_line())
             if hasattr(self, "_fly_position_lbl"):
                 self._fly_position_lbl.configure(fg=C_MUTED)
+            try:
+                self._release_departure_holds()
+            except Exception:
+                pass
             self._kick_tanker_boom_watch()
             return
         # When a Client owns this same timeline, score and TX from that
@@ -1644,6 +1653,7 @@ class MissionPlanner(tk.Tk):
                 lambda: self.mission,
             )
             self._atc_server.host_engine = self.engine
+            self._atc_server._bind_departure_peers(self.engine, "host")
             # Lock ExternalAudio onto local SRS before any client TX.
             self.config_data["atc_role"] = "host"
             self._apply_role_srs_host()
@@ -2043,6 +2053,37 @@ class MissionPlanner(tk.Tk):
             return ""
         return sid
 
+    def _release_departure_holds(
+        self,
+        engine: Any | None = None,
+        session: Any = None,
+    ) -> None:
+        """Issue LUAW to flights that were held short once the pad is free."""
+        server = getattr(self, "_atc_server", None)
+        if session is not None and server is not None:
+            targets = [(session, session.engine)]
+        elif server is not None and self._atc_role() == "host":
+            targets = [
+                (sess, sess.engine) for sess in server.unique_flow_sessions()
+            ]
+            host = getattr(server, "host_engine", None)
+            if host is not None and all(eng is not host for _s, eng in targets):
+                targets.append((None, host))
+        else:
+            targets = [(None, engine or self._live_engine())]
+        for sess, eng in targets:
+            if eng is None or not getattr(eng, "state", {}).get("departure_hold_short"):
+                continue
+            try:
+                if sess is not None and server is not None:
+                    server.run_action(
+                        sess, lambda e: e.maybe_release_departure_hold()
+                    )
+                elif hasattr(eng, "maybe_release_departure_hold"):
+                    eng.maybe_release_departure_hold()
+            except Exception:
+                continue
+
     def _host_position_work(self) -> None:
         try:
             server = self._atc_server
@@ -2070,6 +2111,10 @@ class MissionPlanner(tk.Tk):
                         )
                 except Exception:
                     continue
+            try:
+                self._release_departure_holds()
+            except Exception:
+                pass
         finally:
             self._host_pos_busy = False
 
@@ -2250,6 +2295,10 @@ class MissionPlanner(tk.Tk):
         if busy_attr:
             setattr(self, busy_attr, False)
         if bind_live:
+            try:
+                self._release_departure_holds(engine=engine, session=session)
+            except Exception:
+                pass
             self._kick_tanker_boom_watch()
 
     def _position_decide(
@@ -6526,6 +6575,14 @@ class MissionPlanner(tk.Tk):
             step["voice_phrases"] = phrases
         else:
             step.pop("voice_phrases", None)
+        try:
+            user_keywords.record_step(
+                flow_engine.resolve_flow_path(self.config_data),
+                str(step.get("id") or ""),
+                phrases,
+            )
+        except OSError:
+            pass
 
         if self.var_step_speed_custom.get():
             step["tts_speed"] = atc_phrase.tts_speed(speed=self.var_step_speed.get())
@@ -7845,6 +7902,7 @@ class MissionPlanner(tk.Tk):
                     if not isinstance(data, dict):
                         raise ValueError("Base flow is not a mission object.")
                     mission = flow_engine.normalize_mission_to_steps(copy.deepcopy(data))
+                    user_keywords.apply_to_mission(mission, base_path)
                 else:
                     mission = {"name": name, "airport": airport, "steps": []}
             except Exception as exc:  # noqa: BLE001
@@ -7859,6 +7917,7 @@ class MissionPlanner(tk.Tk):
 
             try:
                 save_json(save_path, mission)
+                user_keywords.record_mission(mission, save_path)
             except Exception as exc:  # noqa: BLE001
                 messagebox.showerror("New plan", f"Could not save mission:\n{exc}", parent=dlg)
                 return
@@ -7932,6 +7991,7 @@ class MissionPlanner(tk.Tk):
             messagebox.showerror("Load mission", "File is not a mission object.")
             return
         self.mission = flow_engine.normalize_mission_to_steps(data)
+        user_keywords.apply_to_mission(self.mission, path)
         if not self.mission.get("airport"):
             self.mission["airport"] = self.config_data.get("default_airport") or "nellis"
         self.engine.mission = self.mission
@@ -7956,14 +8016,22 @@ class MissionPlanner(tk.Tk):
         )
 
     def save_mission(self) -> None:
+        if self.selected_index is not None and not self._step_is_locked():
+            self.apply_step()
         self.mission["name"] = self.mission_name_var.get().strip() or "Untitled"
         flow_engine.normalize_mission_to_steps(self.mission)
         path = flow_engine.resolve_flow_path(self.config_data)
         save_json(path, self.mission)
+        try:
+            user_keywords.record_mission(self.mission, path)
+        except OSError:
+            pass
         self.engine.mission = self.mission
         messagebox.showinfo("Saved", f"Mission saved.\n{path}")
 
     def save_mission_as(self) -> None:
+        if self.selected_index is not None and not self._step_is_locked():
+            self.apply_step()
         self.mission["name"] = self.mission_name_var.get().strip() or "Untitled"
         flow_engine.normalize_mission_to_steps(self.mission)
         default_name = re.sub(r"[^\w\-]+", "_", self.mission["name"]).strip("_").lower() or "mission"
@@ -7978,6 +8046,10 @@ class MissionPlanner(tk.Tk):
             return
         path = Path(path_str)
         save_json(path, self.mission)
+        try:
+            user_keywords.record_mission(self.mission, path)
+        except OSError:
+            pass
         self.engine.mission = self.mission
         self._set_active_flow_path(path)
         messagebox.showinfo("Saved", f"Mission saved.\n{path}\n\nThis is now the active mission for Fly.")
@@ -9335,6 +9407,8 @@ class MissionPlanner(tk.Tk):
         self.fly_recovery.set(atc_phrase.recovery_label(key))
         self.engine.state["active_recovery"] = key
         self.mission["active_recovery"] = key
+        if key not in atc_phrase.SFO_RECOVERIES:
+            atc_phrase.clear_sfo_state(self.engine.state)
         try:
             airport = self.engine.airport()
             opus, weather = atc_phrase.resolve_opus_and_metar(

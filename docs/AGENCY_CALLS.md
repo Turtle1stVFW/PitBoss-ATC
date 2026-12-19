@@ -177,7 +177,7 @@ These are not pinned to a single agency (or are available broadly).
 - **Pilot call:** <Airport> Tower, <Callsign>, going around
 - **Does:** go-around / missed approach / pattern reentry
 - **Keywords:** `going around` | `go around` | `waving off` | `wave off` | `on the go` | `we're on the go` | `we are on the go` | `on the go tower` | `missed approach` | `going missed` | `we're going missed` | `we are going missed` | `executing missed` | `going missed approach` | `going round` | `go ahead and missed` | `ahead and missed` | `going a missed` | `we're missed` | `we are missed` | `executing the missed`
-- **Response:** <Callsign>, <Airport> Tower, go around, <ClosedTraffic|Reentry> approved runway <Runway>. | missed approach as published, contact <Airport> Approach, expect <IAF>.
+- **Response:** <Callsign>, <Airport> Tower, go around, <ClosedTraffic|Reentry> approved runway <Runway>. | missed approach as published, contact <Airport> Approach, expect <IAF>. | *(SFO only)* roger, report high key.
 
 #### `in_position` → template `clear_takeoff`
 
@@ -194,6 +194,7 @@ These are not pinned to a single agency (or are available broadly).
 - **Keywords:** `ready` | `number 1` | `holding short` | `request` | `requesting` **AND** `departure` | `takeoff` | `take off` | `the active` | `to go` | `for the go`
 - **Veto:** `contact departure`, `with departure`, `rolling`, `in position`, `lined up`
 - **Response:** <Callsign>, <Airport> Tower, runway <Runway>, line up-and wait.
+- **If another flight still owns the lineup pad:** <Callsign>, <Airport> Tower, hold short runway <Runway>. After that flight is cleared for takeoff and starts its roll, Tower issues line up and wait without another ready call.
 
 #### `request_landing` → template `clear_land`
 
@@ -253,6 +254,7 @@ These are not pinned to a single agency (or are available broadly).
 ### Additional templates (Play / flow — no dedicated stock intent)
 
 - **`remain_position`:** <Callsign>, <Airport> Tower, remain in position.
+- **`hold_short` (Tower, departure sequencing):** <Callsign>, <Airport> Tower, hold short runway <Runway>.
 - **`rolling_accept`:** <Callsign>, will you accept rolling?
 - **`clear_takeoff_rolling`:** <Callsign>, <Airport> Tower, thanks, <Winds>, runway <Runway>, cleared for takeoff, contact <Airport> Departure <DepFreq>. *(after rolling accept)*
 - **`clear_takeoff_intersection`:** <Callsign>, <Airport> Tower, <Winds>, runway <Runway> at <Intersection>, cleared for takeoff, contact <Airport> Departure <DepFreq>.

@@ -1176,6 +1176,50 @@ def check_distance_or_zone() -> int:
     else:
         print(f"ok   spawn already beyond 18 NM fires handoff ({_ascii(wait_spawn)})")
 
+    show("takeoff roll vs still lined up")
+    settled = rp.UnitFix(
+        "1", "me", 40.0, 0.0, 0.0, None, 0.0, 0.0, own=True, on_runway=True, in_position=True
+    )
+    rolling = rp.UnitFix(
+        "1", "me", 180.0, 0.0, 0.0, None, 0.0, 8.0, own=True, on_runway=True, in_position=False
+    )
+    still = rp.FlightStatus(runway="21R", ok=True, total=1, fixes=[settled])
+    gone = rp.FlightStatus(runway="21R", ok=True, total=1, fixes=[rolling])
+    two = rp.FlightStatus(
+        runway="21R",
+        ok=True,
+        total=2,
+        fixes=[
+            rolling,
+            rp.UnitFix(
+                "2",
+                "wing",
+                40.0,
+                0.0,
+                0.0,
+                None,
+                0.0,
+                0.0,
+                on_runway=True,
+                in_position=True,
+            ),
+        ],
+    )
+    if rp.flight_started_takeoff_roll(still) is not False:
+        print("  FAIL settled in position has not started the takeoff roll")
+        bad += 1
+    elif rp.flight_started_takeoff_roll(gone) is not True:
+        print("  FAIL 8 m/s off the pad should count as started roll")
+        bad += 1
+    elif rp.flight_started_takeoff_roll(two) is not False:
+        print("  FAIL last ship still lined up — flight has not started roll")
+        bad += 1
+    elif rp.flight_started_takeoff_roll(rp.FlightStatus(ok=False)) is not None:
+        print("  FAIL no position feed should return None")
+        bad += 1
+    else:
+        print("ok   started roll waits until the last ship leaves the pad")
+
     return bad
 
 

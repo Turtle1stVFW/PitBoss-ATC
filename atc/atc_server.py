@@ -93,6 +93,7 @@ SHARED_FLOW_KEYS = (
     "requested_runway",
     "requested_runway_scope",
     "departure_runway",
+    "departure_hold_short",
     "ops_sortie",
     "ops_codes_pending",
     "ops_codes_last_at",
@@ -497,18 +498,49 @@ class AtcServer:
     ) -> flow_engine.FlowEngine:
         engine = self.engines.get(flow)
         if engine is not None and self._flow_alive(flow):
+            self._bind_departure_peers(engine, flow)
             return engine
         shared = self._maybe_host_engine(flow, identity)
         if shared is not None:
             # Do not stamp this seat onto the shared Host engine — identity
             # and radios bind only for the duration of that seat's action.
             self.engines[flow] = shared
+            self._bind_departure_peers(shared, flow)
             return shared
         engine = _new_session_engine(
             self.config, self.airports, self.mission_provider(), identity
         )
         self.engines[flow] = engine
+        self._bind_departure_peers(engine, flow)
         return engine
+
+    def _bind_departure_peers(self, engine: flow_engine.FlowEngine, flow: str) -> None:
+        engine.flow_key = str(flow or "")
+        engine.list_departure_peers = lambda skip=str(flow or ""): self._departure_peer_engines(
+            skip
+        )
+
+    def _departure_peer_engines(self, exclude_flow: str = "") -> list[flow_engine.FlowEngine]:
+        seen: set[int] = set()
+        out: list[flow_engine.FlowEngine] = []
+        host = self.host_engine
+        if host is not None:
+            host_key = str(getattr(host, "flow_key", "") or "host")
+            if host_key != exclude_flow:
+                seen.add(id(host))
+                host.flow_key = host_key
+                out.append(host)
+        for sess in self.unique_flow_sessions():
+            if sess.flow_key == exclude_flow:
+                continue
+            eng = sess.engine
+            if id(eng) in seen:
+                continue
+            seen.add(id(eng))
+            if not getattr(eng, "flow_key", ""):
+                eng.flow_key = sess.flow_key
+            out.append(eng)
+        return out
 
     def _maybe_host_engine(
         self, flow: str, identity: dict[str, Any]

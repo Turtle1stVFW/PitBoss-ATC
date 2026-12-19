@@ -142,8 +142,12 @@ radar feed and issues the clearance the flight has physically earned:
   have to say "at EOR" at all.
 
 Each fires once per sortie and re-arms on **Reset**. A rolling offer is never
-automatic, and line-up-and-wait still comes from your ready call, since nobody is
-on the runway yet at that point. Fly shows a live line under the frequency gate:
+automatic, and line-up-and-wait still comes from your ready call. If another
+flight is already lined up on that runway and has not started its takeoff roll,
+Tower holds the next flight short instead of offering rolling or line up and
+wait. Once the previous flight is cleared for takeoff and the last ship starts
+its roll, Tower automatically issues line up and wait to the flight that was
+holding short. Fly shows a live line under the frequency gate:
 `21R: in position 1/2 · at EOR 0/2 · need 2`.
 
 Turn off **Require every flight member** if you fly with AI wingmen — AI tracks
@@ -210,6 +214,11 @@ those steps `[auto: <zone>]`. The Setup master switch still applies: with
 | settled | Stopped, on the deck and lined up with the runway, not merely inside. On by default; turn it off for an airborne area like a tower zone, where heading means nothing. |
 | Hold for | Seconds the condition must hold *continuously*. Blank uses `auto_clearance_dwell_s`. A jet dropping out restarts the clock rather than pausing it. |
 | Radio gap | Minimum seconds since the last transmission, so the call never treads on the one before it. |
+
+On the go after an option or low approach uses the active recovery: overhead and
+straight-in get closed traffic or a Flex/Duck reentry, instrument gets the
+published missed, and **report high key** is only for a flight that is currently
+on SFO.
 
 For line-up-and-wait, where everyone should be lined up before the takeoff
 clearance rather than merely on the runway: `settled` on, hold for 15 s, radio gap
@@ -441,6 +450,9 @@ Points worth knowing:
 
 - Phrases are stored on the step in the flow file (`voice_phrases`), so they travel with
   the mission and are per-step, not global.
+- Saving Keywords also writes that step’s phrases to `user_keywords.json` on this PC.
+  An update can replace the shipped flow files; your phrases for each step come back
+  from that file.
 - They stack on top of the built-in calls rather than replacing them; "ready to taxi"
   keeps working either way.
 - **Custom** and **file** steps do not inherit leftover template cues (so Fly will not

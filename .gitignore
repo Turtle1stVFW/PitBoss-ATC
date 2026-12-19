@@ -1,5 +1,6 @@
 # Local ATC config / runtime state (use config.example.json)
 atc/config.json
+atc/user_keywords.json
 atc/flow_state.json
 atc/ownship_inject.json
 atc/ownship_inject.json.tmp

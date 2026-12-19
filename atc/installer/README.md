@@ -20,6 +20,8 @@ On GitHub: **Releases → Draft a new release**, tag `v<version>`, attach the Se
 
 The running app compares its version (`0.1.109`) with the version in the exe name, downloads to `%TEMP%\PitBossATC\`, then closes and starts setup.
 
+Before setup replaces shipped flow files, it copies each step’s custom `voice_phrases` into `atc\user_keywords.json`. That file stays on the PC across updates, so each user’s Keywords come back on the same steps.
+
 ## Voice control dependencies (required by default)
 
 Ship voice capture/recognition with the app — do **not** leave these as optional
