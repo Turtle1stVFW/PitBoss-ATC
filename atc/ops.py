@@ -781,6 +781,45 @@ def _codes_from_pending(raw: Any) -> list[AircraftCode]:
     return out
 
 
+def single_ship_callsign(
+    transcript: str,
+    codes: list[AircraftCode] | None,
+    *,
+    fallback: str,
+) -> str:
+    """
+    Callsign Ops should answer.
+
+    One named dash ('Fleece 1-2, code 1') is that ship. A flight call or
+    several ships stay on the flight callsign. Split is not required.
+    """
+    labels: list[str] = []
+    for code in codes or []:
+        label = str(code.callsign or "").strip()
+        if label and "-" in label:
+            labels.append(label)
+    if not labels:
+        # Punctuation is already gone, so "1-2" is "1 2".
+        text = _ops_plain(transcript)
+        named = re.search(r"\b([a-z]+)\s+(\d+)\s+(\d)\b", text)
+        if named:
+            return _title_ship(
+                f"{named.group(1)} {named.group(2)}-{named.group(3)}"
+            )
+    distinct = {label.casefold() for label in labels}
+    if len(distinct) == 1:
+        return _title_ship(labels[0])
+    return fallback
+
+
+def _title_ship(label: str) -> str:
+    """'fleece 1-2' → 'Fleece 1-2' so the reply is spoken like the flight callsign."""
+    bits: list[str] = []
+    for part in str(label or "").split():
+        bits.append(part.title() if part.isalpha() else part)
+    return " ".join(bits)
+
+
 def merge_pending_codes(
     state: dict[str, Any] | None,
     codes: list[AircraftCode],

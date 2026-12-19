@@ -34,6 +34,8 @@ AIRBORNE: frozenset[str] = frozenset(
         "control_east",
         "control_west",
         "approach",
+        "fatness_63",
+        "fatness_64",
     }
 )
 DEFAULT_FLOW_NAME = "nellis_default.json"
@@ -126,6 +128,18 @@ _CORE: dict[str, dict[str, Any]] = {
         "handoff": "delivery",
         "services": ("words", "start", "status"),
     },
+    "fatness_64": {
+        "kind": "rco",
+        "spoken": "Fatness six four",
+        "handoff": "blackjack",
+        "services": ("range",),
+    },
+    "fatness_63": {
+        "kind": "rco",
+        "spoken": "Fatness six three",
+        "handoff": "blackjack",
+        "services": ("range",),
+    },
     "other": {
         "kind": "center",
         "spoken": "Control",
@@ -163,6 +177,7 @@ HANDOFF_PENDING_BY_TEMPLATE: dict[str, str] = {
     "departure_handoff": "blackjack",
     "bandsaw_check_out": "blackjack",
     "joshua_check_out": "blackjack",
+    "fatness_check_out": "blackjack",
     # OPS start / WORDS+start → Clearance Delivery (Ops is flow step 1).
     "ops_words": "delivery",
     "ops_start": "delivery",
@@ -243,6 +258,7 @@ _AGENCY_FOLLOW_ON = frozenset(
     {
         "bandsaw_check_out",
         "joshua_check_out",
+        "fatness_check_out",
         "control_handoff",
     }
 )
@@ -281,6 +297,26 @@ def display_step_for_agency(
         if ch in want:
             matches.append((i, step))
     if not matches:
+        # Saved plans copied before Fatness was added still get the range card
+        # when the radio is on 361.600 or 288.800.
+        ch = str(channel or "").strip().lower()
+        if ch in ("fatness_63", "fatness_64"):
+            last_l = str(last_tx_template or "").strip().lower()
+            checking_out = last_l == "fatness_check_in"
+            number = "63" if ch.endswith("63") else "64"
+            return {
+                "id": f"fatness{number}_{'checkout' if checking_out else 'checkin'}",
+                "phase": "flight",
+                "label": (
+                    f"Fatness {number} checkout → Blackjack"
+                    if checking_out
+                    else f"Fatness {number} check-in"
+                ),
+                "channel": ch,
+                "mode": "tts",
+                "template": "fatness_check_out" if checking_out else "fatness_check_in",
+                "enabled": True,
+            }
         return None
     try:
         cur = int(cursor_index or 0)
@@ -304,7 +340,7 @@ def display_step_for_agency(
     )
     if range_exit is not None:
         exit_i, exit_step = range_exit
-        if last in ("bandsaw_check_out", "joshua_check_out"):
+        if last in ("bandsaw_check_out", "joshua_check_out", "fatness_check_out"):
             return exit_step
         if exit_i <= cur and last in (
             "bj_check_in",
@@ -860,7 +896,7 @@ def note_tx(
         state.pop("await_blackjack_checkin", None)
     if tmpl == "bandsaw_check_in":
         state["bandsaw_checked_in"] = True
-    if tmpl in ("bandsaw_check_out", "joshua_check_out"):
+    if tmpl in ("bandsaw_check_out", "joshua_check_out", "fatness_check_out"):
         state.pop("bandsaw_checked_in", None)
         # Back on Blackjack is a check-in, not an immediate range exit.
         # Tuning the UHF must not play the exit while they are already
@@ -1032,6 +1068,10 @@ def resolve(
         return remapped
     if addr:
         return addr
+    # Range net is a side trip on its own UHF, including while the cursor
+    # is still on Tower or has already walked to Approach.
+    if tun in ("fatness_63", "fatness_64"):
+        return tun
     # Preflight backup radio: OPS answers on the ramp before Delivery.
     if tun == "ops":
         return "ops"

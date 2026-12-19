@@ -268,6 +268,7 @@ class Weather:
     raw: str
     ceiling_ft: int | None = None  # lowest BKN/OVC height AGL, if present
     visibility_sm: float | None = None
+    wind_gust_kt: int | None = None
 
 
 @dataclass
@@ -356,6 +357,8 @@ OPUS_FREQ_NAME_MAP: dict[str, tuple[str, ...]] = {
         "joshua control",
         "josh",
     ),
+    "fatness_64": ("fatness 64", "fatness six four", "fatness sixty 4", "fatness sixty four"),
+    "fatness_63": ("fatness 63", "fatness six three", "fatness sixty 3", "fatness sixty three"),
     "control_east": (
         "control east",
         "nellis control",
@@ -3146,14 +3149,13 @@ def approach_exit_fix_latlon(
 
 
 # Auto approach clearance: shortly after check-in, while still inbound to the fix.
-# Short pause after Expect so clearance is not back-to-back on TTS.
-APPROACH_CLEARANCE_GAP_S = 8.0
+# Pause after Expect finishes so the pilot can read it back before "cleared".
+# Measured from the real end of that call, including near the IAF — cancelling
+# it close-in stacked the two calls a couple of seconds apart.
+APPROACH_CLEARANCE_GAP_S = 12.0
 # If closer than this to the IAF / exit fix, still fire (about to arrive) —
 # clearance is meant to come before the fix, not wait until you get there.
 APPROACH_CLEARANCE_AT_FIX_NM = 3.0
-# Inside this range, skip the radio-gap wait so the jet does not fly past the
-# IAF while Fly is still counting down after Expect.
-APPROACH_CLEARANCE_SKIP_GAP_NM = 12.0
 
 # First-pass auto-clearance: inbound, but not 75 NM out in Control's airspace.
 APPROACH_CLEARANCE_WITHIN_NM = 40.0
@@ -3263,10 +3265,19 @@ def radio_gap_remaining(
     Uses last_tx_end_at when stamped; otherwise estimates from last_tx_text
     so older state without an end time still waits out the phrase.
 
-    Clamps deferred end stamps to start + spoken estimate so a missed
-    note_tx_finished cannot leave Fly on a ~27s "clearance in Ns" clock.
+    A confirmed end is when the channel worker actually finished. That stamp
+    wins over the spoken estimate — a short estimate used to eat the gap
+    while Expect was still playing, so the clearance came up a couple of
+    seconds later and walked on the readback.
+
+    Unconfirmed Host TX is still queued. The gap does not elapse until
+    note_tx_finished, unless the estimate-plus-cap escape hatch trips so a
+    missed callback cannot leave Fly on a long "clearance in Ns" clock.
+    Older state with no confirmed flag still trusts a past end, and only
+    clamps an end that is still in the future.
     """
-    if float(gap_s or 0.0) <= 0.0:
+    gap = float(gap_s or 0.0)
+    if gap <= 0.0:
         return 0.0
     st = state if isinstance(state, dict) else {}
     tnow = time.time() if now is None else float(now)
@@ -3279,18 +3290,36 @@ def radio_gap_remaining(
     except (TypeError, ValueError):
         start = 0.0
     est = estimate_spoken_duration_s(str(st.get("last_tx_text") or ""))
+    confirmed = st.get("last_tx_confirmed")
+
+    if confirmed is False:
+        est_end = (start + est) if start > 0.0 else end
+        if start > 0.0 and end > 0.0:
+            est_end = min(end, start + est + 1.0)
+        if est_end <= 0.0:
+            return 0.0
+        escape_at = est_end + RADIO_GAP_WAIT_CAP_S
+        if tnow >= escape_at:
+            return 0.0
+        nominal = est_end + gap - tnow
+        if nominal > 0.0:
+            if est_end > tnow:
+                speech_left = min(est_end, tnow + RADIO_GAP_WAIT_CAP_S) - tnow
+                nominal = speech_left + gap
+            return min(nominal, gap + RADIO_GAP_WAIT_CAP_S)
+        return min(gap, max(0.0, escape_at - tnow))
+
     if end <= 0.0:
         if start <= 0.0:
             return 0.0
         end = start + est
-    elif start > 0.0:
-        # Deferred Host TX estimates end at queue time; never wait past the
-        # spoken length of that call even if note_tx_finished never arrived.
+    elif start > 0.0 and confirmed is not True and end > tnow:
+        # Deferred estimate still in the future — don't honor a runaway stamp.
         end = min(end, start + est + 1.0)
     if end > tnow:
         end = min(end, tnow + RADIO_GAP_WAIT_CAP_S)
-    left = max(0.0, (end + float(gap_s)) - tnow)
-    return min(left, float(gap_s) + RADIO_GAP_WAIT_CAP_S)
+    left = max(0.0, (end + gap) - tnow)
+    return min(left, gap + RADIO_GAP_WAIT_CAP_S)
 
 
 def approach_clearance_needs_fix(state: dict[str, Any] | None) -> bool:
@@ -3358,8 +3387,8 @@ def approach_clearance_auto_ready(
     """
     True when Approach may auto-issue the procedure clearance.
 
-    Distance gate first (so Fly shows NM while waiting), then a short radio
-    gap after the previous call finishes.
+    Distance gate first (so Fly shows NM while waiting), then the radio gap
+    after Expect finishes — including near the IAF, so the readback fits.
 
     Approach never speaks first — the pilot must check in (or Play the
     check-in step) before this auto clearance arms. NATCF's handoff alone
@@ -3409,9 +3438,6 @@ def approach_clearance_auto_ready(
                 f"{dist_note} — need ≤ {APPROACH_CLEARANCE_WITHIN_NM:g} NM",
             )
     gap = float(APPROACH_CLEARANCE_GAP_S if gap_s is None else gap_s)
-    # Near the IAF: skip silence wait so clearance is not late past the fix.
-    if dist is not None and dist <= APPROACH_CLEARANCE_SKIP_GAP_NM:
-        gap = 0.0
     left = radio_gap_remaining(st, gap)
     if left > 0:
         if dist_note:
@@ -5672,6 +5698,8 @@ def resolve_pilot_request_phase(
         "control_east",
         "control_west",
         "center",
+        "fatness_63",
+        "fatness_64",
     ):
         return "flight"
     return ""
@@ -8417,6 +8445,201 @@ def build_blackjack_continue(
             f"Continue, remain this frequency."
         )
     return f"{cs}, Blackjack, radar contact. Continue, remain this frequency."
+
+
+FATNESS_CHANNELS = frozenset({"fatness_63", "fatness_64"})
+
+
+def fatness_spoken(channel: str) -> str:
+    """Range net is 'six three' / 'six four', not 'sixty'."""
+    return "Fatness six three" if str(channel or "").strip().lower().endswith("63") else "Fatness six four"
+
+
+def roll_fatness_picture(rng: random.Random | None = None) -> dict[str, bool]:
+    """At least one bomb circle and one strafe pit. East is left-hand, west is right-hand."""
+    pick = rng or random
+    east_circle = pick.random() < 0.65
+    west_circle = pick.random() < 0.65
+    if not east_circle and not west_circle:
+        east_circle = pick.random() < 0.5
+        west_circle = not east_circle
+    east_pit = pick.random() < 0.65
+    west_pit = pick.random() < 0.65
+    if not east_pit and not west_pit:
+        east_pit = pick.random() < 0.5
+        west_pit = not east_pit
+    return {
+        "east_circle": east_circle,
+        "west_circle": west_circle,
+        "east_pit": east_pit,
+        "west_pit": west_pit,
+        "laser": pick.random() < 0.35,
+    }
+
+
+def fatness_picture(state: dict[str, Any] | None, channel: str, *, commit: bool) -> dict[str, bool]:
+    """Reuse the picture rolled for this range so Say again does not reshuffle it."""
+    ch = str(channel or "").strip().lower()
+    if ch not in FATNESS_CHANNELS:
+        ch = "fatness_64"
+    bag: dict[str, Any] = {}
+    if isinstance(state, dict) and isinstance(state.get("fatness_picture"), dict):
+        bag = state["fatness_picture"]
+        saved = bag.get(ch)
+        if isinstance(saved, dict):
+            return saved
+    picture = roll_fatness_picture()
+    if commit and isinstance(state, dict):
+        if not isinstance(bag, dict):
+            bag = {}
+        bag = dict(bag)
+        bag[ch] = picture
+        state["fatness_picture"] = bag
+    return picture
+
+
+def _pick_line(options: tuple[str, ...], pick: random.Random) -> str:
+    return options[int(pick.random() * len(options)) % len(options)]
+
+
+def speak_fatness_targets(picture: dict[str, Any], pick: random.Random | None = None) -> str:
+    """One wording of the live circles and pits, plus the range-entry close.
+
+    The picture stores the sentence so Say again does not rewrite it.
+    """
+    saved = str(picture.get("targets_line") or "").strip()
+    if saved:
+        return saved
+    roll = pick or random
+    east_c = bool(picture.get("east_circle"))
+    west_c = bool(picture.get("west_circle"))
+    if east_c and west_c:
+        circles = _pick_line(
+            (
+                "East circle is up for left-hand pattern, west circle for right-hand",
+                "Both circles are hot. Left traffic on the east, right traffic on the west",
+                "You've got the east circle, left-hand, and the west circle, right-hand",
+            ),
+            roll,
+        )
+    elif east_c:
+        circles = _pick_line(
+            (
+                "East circle is your target, left-hand pattern. West circle is cold",
+                "Work the east circle, left traffic. West is cold",
+                "East circle only, left-hand. Stay off the west",
+            ),
+            roll,
+        )
+    else:
+        circles = _pick_line(
+            (
+                "West circle is your target, right-hand pattern. East circle is cold",
+                "Work the west circle, right traffic. East is cold",
+                "West circle only, right-hand. Stay off the east",
+            ),
+            roll,
+        )
+    east_p = bool(picture.get("east_pit"))
+    west_p = bool(picture.get("west_pit"))
+    if east_p and west_p:
+        pits = _pick_line(
+            (
+                "Both strafe pits are hot",
+                "East and west pits are open",
+                "You can use either strafe pit",
+            ),
+            roll,
+        )
+    elif east_p:
+        pits = _pick_line(
+            (
+                "East strafe pit is hot, west pit is cold",
+                "Strafe is the east pit only",
+                "East pit is up. Leave the west pit alone",
+            ),
+            roll,
+        )
+    else:
+        pits = _pick_line(
+            (
+                "West strafe pit is hot, east pit is cold",
+                "Strafe is the west pit only",
+                "West pit is up. Leave the east pit alone",
+            ),
+            roll,
+        )
+    laser = ""
+    if picture.get("laser"):
+        laser = _pick_line(
+            (" Laser is hot.", " You're cleared laser.", " Laser's up."),
+            roll,
+        )
+    close = _pick_line(
+        (
+            "Fatness will record your scores. Cleared entry. Check out with me when you're finished",
+            "I'll record the scores. You're cleared in. Check out with me when you're done",
+            "Scores get recorded here. Cleared entry. Give me a checkout when you wrap up",
+        ),
+        roll,
+    )
+    line = f"{circles}. {pits}.{laser} {close}."
+    picture["targets_line"] = line
+    return line
+
+
+def speak_fatness_wind(weather: Weather) -> str:
+    speed = weather.wind_speed_kt
+    if weather.wind_dir is None or not speed:
+        return "Wind at the surface is calm"
+    spoken = speak_wind(weather.wind_dir, speed)
+    rest = spoken[5:] if spoken.lower().startswith("wind ") else spoken
+    line = f"Wind at the surface is {rest}"
+    gust = weather.wind_gust_kt
+    if gust:
+        line += f", gusts to {speak_digits(str(int(gust)))}"
+    return line
+
+
+def range_weather(config: dict[str, Any] | None, fallback: Weather | None) -> Weather:
+    """Creech (KINS) METAR from Opus. Fall back to the field weather if it is missing."""
+    wx: Weather | None = None
+    if config:
+        try:
+            wx = fetch_metar(config, "KINS")
+        except Exception:
+            wx = None
+    if wx is not None and str(wx.raw or "").strip():
+        return wx
+    if fallback is not None:
+        return fallback
+    return wx or Weather(None, 0, 29.92, "")
+
+
+def build_fatness_check_in(
+    callsign: str,
+    channel: str,
+    weather: Weather,
+    picture: dict[str, Any],
+) -> str:
+    """Range control check-in: Creech weather and the live circles and pits."""
+    cs = speak_callsign(callsign)
+    who = fatness_spoken(channel)
+    alt = speak_altimeter(weather.altimeter_inhg or 29.92)
+    wind = speak_fatness_wind(weather)
+    targets = speak_fatness_targets(picture)
+    return f"{cs}, {who}, radar contact. Altimeter {alt}. {wind}. {targets}"
+
+
+def build_fatness_check_out(callsign: str, channel: str) -> str:
+    """Range complete. Scores stay on the board; push back to Blackjack."""
+    cs = speak_callsign(callsign)
+    who = fatness_spoken(channel)
+    return (
+        f"{cs}, {who}, copy all ordnance expended, switches safe. "
+        "Your scores will be recorded to the range board. "
+        "Frequency change to Blackjack approved, have a great flight."
+    )
 
 
 def build_bandsaw_check_in(
@@ -13446,11 +13669,17 @@ def parse_metar(raw: str) -> Weather:
     ceiling_ft = None
     visibility_sm = None
 
+    wind_gust = None
     wind_m = re.search(r"\b(\d{3}|VRB)(\d{2,3})(G\d{2,3})?KT\b", raw)
     if wind_m:
         if wind_m.group(1) != "VRB":
             wind_dir = int(wind_m.group(1))
         wind_speed = int(wind_m.group(2))
+        if wind_m.group(3):
+            try:
+                wind_gust = int(wind_m.group(3)[1:])
+            except (TypeError, ValueError):
+                wind_gust = None
 
     alt_m = re.search(r"\bA(\d{4})\b", raw)
     if alt_m:
@@ -13517,6 +13746,7 @@ def parse_metar(raw: str) -> Weather:
         raw,
         ceiling_ft=ceiling_ft,
         visibility_sm=visibility_sm,
+        wind_gust_kt=wind_gust,
     )
 
 
@@ -14962,6 +15192,22 @@ def build_template_text(
         return build_blackjack_range_exit(
             airport, callsign, handoff_channel=next_ch
         )
+    if template == "fatness_check_in":
+        ch = str(channel or (step or {}).get("channel") or "fatness_64").strip().lower()
+        if ch not in FATNESS_CHANNELS:
+            ch = "fatness_64"
+        wx = range_weather(config, weather)
+        picture = fatness_picture(state if isinstance(state, dict) else None, ch, commit=commit)
+        if commit and isinstance(state, dict):
+            state["fatness_checked_in"] = ch
+        return build_fatness_check_in(callsign, ch, wx, picture)
+    if template == "fatness_check_out":
+        ch = str(channel or (step or {}).get("channel") or "fatness_64").strip().lower()
+        if ch not in FATNESS_CHANNELS:
+            ch = "fatness_64"
+        if commit and isinstance(state, dict):
+            state.pop("fatness_checked_in", None)
+        return build_fatness_check_out(callsign, ch)
     if template == "contact_bandsaw":
         return build_contact_bandsaw(airport, callsign)
     if template == "bandsaw_check_in":
@@ -15192,6 +15438,8 @@ TEMPLATE_CHOICES = [
     ("bj_alpha_check", "Blackjack — Alpha check (standalone)"),
     ("bj_range_entry", "Blackjack — Alpha approved (optional)"),
     ("bj_range_exit", "Blackjack — Range exit → Nellis Control"),
+    ("fatness_check_in", "Fatness — Range check-in"),
+    ("fatness_check_out", "Fatness — Range checkout → Blackjack"),
     ("contact_bandsaw", "Blackjack — Contact Bandsaw"),
     ("bandsaw_check_in", "Bandsaw — Check-in + alpha"),
     ("bandsaw_check_out", "Bandsaw — Check-out → Blackjack"),
@@ -15221,6 +15469,8 @@ CHANNELS = [
     "center",
     "ops",
     "tanker",
+    "fatness_64",
+    "fatness_63",
     "other",
 ]
 

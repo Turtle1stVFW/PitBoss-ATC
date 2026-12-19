@@ -43,6 +43,8 @@ CHANNELS_IN_MISSION_PHASE: dict[str, frozenset[str]] = {
             "control_west",
             "center",
             "approach",
+            "fatness_63",
+            "fatness_64",
         }
     ),
     "approach": frozenset({"approach", "tower", "ground", "control_east", "control_west", "ops"}),
@@ -62,6 +64,8 @@ DEFAULT_MISSION_PHASE_FOR_CHANNEL: dict[str, str] = {
     "ops": "departure",
     "other": "flight",
     "tanker": "flight",
+    "fatness_64": "flight",
+    "fatness_63": "flight",
     "approach": "approach",
 }
 
@@ -204,6 +208,8 @@ def retune_destination(
     here_l = (here or "").strip().lower()
     cursor_l = (cursor or "").strip().lower()
     pending_l = (pending or "").strip().lower()
+    if here_l in ("fatness_63", "fatness_64"):
+        return ""
     if here_l == "ops" and not ops_start_done:
         return ""
     if pending_l and pending_l != here_l:
@@ -626,6 +632,24 @@ _AGENCY_TERMS: tuple[tuple[str, tuple[str, ...]], ...] = (
         "and ops",
     )),
     # ARCO is the ARCOE fix. A tanker call is "tanker" / Texaco / Shell.
+    ("fatness_64", (
+        "fatness 64",
+        "fattness 64",
+        "fatness sixty 4",
+        "fattness sixty 4",
+        "fatness sixty four",
+        "fatness sixty-four",
+        "fatness six four",
+    )),
+    ("fatness_63", (
+        "fatness 63",
+        "fattness 63",
+        "fatness sixty 3",
+        "fattness sixty 3",
+        "fatness sixty three",
+        "fatness sixty-three",
+        "fatness six three",
+    )),
     ("tanker", ("texaco", "shell", "esso", "tanker", "boom")),
     ("other", ()),
 )
@@ -2827,6 +2851,68 @@ INTENTS: tuple[Intent, ...] = (
         ),
     ),
     Intent(
+        "fatness_check_in",
+        (
+            (
+                "fatness",
+                "checking in",
+                "check in",
+                "checkin",
+                "with you",
+                "on frequency",
+                "request clearance",
+                "clearance on",
+            ),
+        ),
+        kind="step",
+        template="fatness_check_in",
+        channels=("fatness_64", "fatness_63"),
+        phases=("flight",),
+        weight=1.2,
+        example="flight of two, request clearance on",
+        does="range check-in",
+        veto=(
+            "playtime complete",
+            "play time complete",
+            "range complete",
+            "range exit",
+            "switches safe",
+            "ordnance expended",
+            "checking out",
+            "check out",
+        ),
+    ),
+    Intent(
+        "fatness_check_out",
+        (
+            (
+                "playtime complete",
+                "play time complete",
+                "range complete",
+                "range exit",
+                "request range exit",
+                "switches safe",
+                "ordnance expended",
+                "checking out",
+                "check out",
+            ),
+        ),
+        kind="step",
+        template="fatness_check_out",
+        channels=("fatness_64", "fatness_63"),
+        phases=("flight",),
+        weight=1.35,
+        example="flight of two, playtime complete, all ordnance expended, switches safe, request range exit",
+        does="range checkout → Blackjack",
+        veto=(
+            "checking in",
+            "check in",
+            "checkin",
+            "request clearance",
+            "clearance on",
+        ),
+    ),
+    Intent(
         "control_check_in",
         (
             (
@@ -3140,7 +3226,7 @@ def step_holds_after_play(step: dict[str, Any] | None) -> bool:
     if step_is_authored(step):
         return False
     tmpl = str(step.get("template") or "").strip().lower()
-    if tmpl in ("bj_check_in", "bandsaw_check_in"):
+    if tmpl in ("bj_check_in", "bandsaw_check_in", "fatness_check_in"):
         return True
     if tmpl in ("joshua_check_in", "control_check_in", "center_check_in", "center_radar"):
         return True
@@ -4308,6 +4394,15 @@ def _score_intents(
             and channel not in intent.channels
         ):
             continue
+        if intent.id in ("fatness_check_in", "fatness_check_out") and (
+            not channel or channel not in intent.channels
+        ):
+            continue
+        if channel in ("fatness_63", "fatness_64") and intent.id in (
+            "range_entry",
+            "range_exit",
+        ):
+            continue
         # Addressed Blackjack — do not steal the check-in as Bandsaw / Departure.
         if addressed == "blackjack" and intent.id in (
             "bandsaw_check_in",
@@ -5356,7 +5451,10 @@ def evaluate(
         return result
     # Wingman on the shared PTT. If we also said our own callsign (or
     # Fleece 1.1 while we are Fleece 1), this is our ATC call.
-    if address.flight_member and not address.own_callsign:
+    # Ops is the exception: any ship can report codes (or call Ops) with
+    # its dash number. That does not require a flight split.
+    ops_call = (address.agency or "") == "ops" or (channel or "").strip().lower() == "ops"
+    if address.flight_member and not address.own_callsign and not ops_call:
         result.reason = "talking to the flight"
         return result
     talk_term = _first_term(text, _CONVERSATIONAL_TERMS)
@@ -5451,6 +5549,13 @@ def evaluate(
         in ("clear_land", "go_around", "sfo_low_key", "sfo_high_key", "sfo_approve")
     ):
         address_optional = True
+    # Already on the range freq. "checking in" is enough; Whisper often
+    # hears Fatness as "Fattness" and the number as "6-4".
+    if candidate.intent in ("fatness_check_in", "fatness_check_out") and (
+        (channel or "").strip().lower() in ("fatness_63", "fatness_64")
+        or tun in ("fatness_63", "fatness_64")
+    ):
+        address_optional = True
     # Already on Control / Approach. "request Alamo recovery" after the
     # check-in does not need the agency repeated.
     if candidate.intent == "request_approach" and channel in (
@@ -5494,6 +5599,8 @@ _AGENCY_SPOKEN: dict[str, str] = {
     "center": "Los Angeles Center",
     "ops": "Ops",
     "tanker": "Tanker",
+    "fatness_64": "Fatness six four",
+    "fatness_63": "Fatness six three",
     "other": "Control",
 }
 
@@ -5537,6 +5644,8 @@ _BJ_AWAY_CHANNELS = frozenset(
         "control_west",
         "center",
         "approach",
+        "fatness_63",
+        "fatness_64",
     }
 )
 _C2_CHECKIN_CUES = (
@@ -5571,7 +5680,12 @@ def hide_blackjack_checkin_cue(
     last_tmpl = str(last_tx_template or "").strip().lower()
     last_ch = str(last_tx_channel or "").strip().lower()
     # Back from Bandsaw/Joshua → tip range exit, not another check-in.
-    if last_tmpl in ("bandsaw_check_out", "joshua_check_out", "bj_range_exit"):
+    if last_tmpl in (
+        "bandsaw_check_out",
+        "joshua_check_out",
+        "fatness_check_out",
+        "bj_range_exit",
+    ):
         return True
     if last_tmpl in _BJ_ON_FREQ_TEMPLATES:
         return True
@@ -5926,6 +6040,11 @@ def suggestions(
             "joshua_check_out",
         ):
             continue
+        if intent.id == "fatness_check_in" and expected_l in (
+            "fatness_check_in",
+            "fatness_check_out",
+        ):
+            continue
         # Unlike Bandsaw/Joshua, checking in with Nellis Control is required and
         # does advance — tip it while it is due, and only hide it afterwards.
         if intent.id == "control_check_in" and expected_l == "control_handoff":
@@ -5957,6 +6076,11 @@ def suggestions(
         elif intent.id == "joshua_check_out" and expected_l in (
             "joshua_check_in",
             "joshua_check_out",
+        ):
+            rank = 0
+        elif intent.id == "fatness_check_out" and expected_l in (
+            "fatness_check_in",
+            "fatness_check_out",
         ):
             rank = 0
         elif intent.id == "control_handoff" and expected_l == "control_handoff":

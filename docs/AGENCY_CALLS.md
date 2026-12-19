@@ -383,6 +383,10 @@ These are not pinned to a single agency (or are available broadly).
 - **Keywords:** `range` | `station` **AND** `exit` | `exiting` | `departing` | `off` | `complete` | `detached`
 - **Response:** <Callsign>, Blackjack, range exit approved, contact <NellisControlLocal> <ControlFreq>.
 
+## Fatness (`fatness_63` 361.600 AM, `fatness_64` 288.800 AM)
+
+Address `fatness six four` or `fatness six three` (also `sixty four` / `sixty three` and `64` / `63`). Fatness answers “Fatness six four” / “Fatness six three”. Check-in (`fatness_check_in`) is a short call (“Fatness six four, <Callsign>” or “checking in”); the reply is Creech (KINS) altimeter and surface wind, the live east (left-hand) and west (right-hand) circles and strafe pits, then scores recorded, cleared entry, and check out when finished. Checkout (`fatness_check_out`) is “playtime complete”, “range complete”, or “request range exit”; Fatness copies ordnance expended and switches safe, records scores to the range board, and approves the change back to Blackjack.
+
 ### Ad-hoc / C2 / tanker info
 
 #### `request_alpha_check`

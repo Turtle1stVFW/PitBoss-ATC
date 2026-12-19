@@ -1052,6 +1052,31 @@ class FlowEngine:
             "advanced_to_index": self.state.get("index"),
         }
 
+    def _fatness_card_step(self) -> dict[str, Any] | None:
+        """The Fatness check-in or checkout Fly is showing for the live tune."""
+        try:
+            import agencies as agencies_mod
+        except Exception:
+            return None
+        radio = getattr(self, "remote_radios", None)
+        try:
+            tuned = srs_radio.channel_for_tuned_freq(
+                self.airport(),
+                self.config,
+                state=radio if isinstance(radio, srs_radio.RadioState) else None,
+            )
+        except Exception:
+            tuned = ""
+        tuned = str(tuned or "").strip().lower()
+        if tuned not in ("fatness_63", "fatness_64"):
+            return None
+        return agencies_mod.display_step_for_agency(
+            list(self.steps or []),
+            tuned,
+            cursor_index=int(self.state.get("index") or 0),
+            last_tx_template=str(self.state.get("last_tx_template") or ""),
+        )
+
     def _freq_gate_or_raise(self, step: dict[str, Any] | None, *, bypass: bool = False) -> None:
         """Block external Advance/TX when the pilot is known to be off frequency."""
         if bypass:
@@ -1578,6 +1603,28 @@ class FlowEngine:
         held = self._range_exit_if_not_ready(step, bypass_freq_gate=bypass_freq_gate)
         if held is not None:
             return held
+        # Tuned to Fatness: Play the range card, leave the Blackjack cursor put.
+        trip = self._fatness_card_step()
+        if isinstance(trip, dict):
+            self._freq_gate_or_raise(trip, bypass=bypass_freq_gate)
+            result = self.play_step(trip)
+            self.state["index"] = idx
+            if str(trip.get("template") or "") == "fatness_check_out":
+                if getattr(self, "defer_tx", False):
+                    self._pending_bandsaw_advance = True
+                else:
+                    import voice_engine as voice_engine_mod
+
+                    voice_engine_mod._advance_past_bandsaw(self)
+            self.save_state()
+            result["advanced_to_index"] = self.state["index"]
+            result["active_takeoff_mode"] = atc_phrase.resolve_active_takeoff_mode(
+                self.mission, self.state
+            )
+            result["pending_takeoff_offer"] = atc_phrase.pending_takeoff_offer(
+                self.state
+            )
+            return result
         self._freq_gate_or_raise(step, bypass=bypass_freq_gate)
         result = self.play_step(step)
         # Capture play index: Host must not walk off this step until EA exits 0.

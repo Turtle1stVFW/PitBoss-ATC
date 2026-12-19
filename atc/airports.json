@@ -176,6 +176,16 @@
       "source": "opus",
       "local_preset": 14
     },
+    "fatness_64": {
+      "freq_mhz": 288.8,
+      "mod": "AM",
+      "source": "local"
+    },
+    "fatness_63": {
+      "freq_mhz": 361.6,
+      "mod": "AM",
+      "source": "local"
+    },
     "bandsaw": {
       "freq_mhz": 378.225,
       "mod": "AM",
