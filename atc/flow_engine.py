@@ -22,6 +22,7 @@ sys.path.insert(0, str(HERE))
 
 import atc_phrase  # noqa: E402
 import srs_radio  # noqa: E402
+import user_keywords  # noqa: E402
 import voice_intent  # noqa: E402
 
 CONFIG_PATH = HERE / "config.json"
@@ -168,7 +169,9 @@ class FlowEngine:
         if mission is not None:
             self.mission = copy.deepcopy(mission)
         else:
-            self.mission = load_json(resolve_flow_path(self.config))
+            flow_path = resolve_flow_path(self.config)
+            self.mission = load_json(flow_path)
+            user_keywords.apply_to_mission(self.mission, flow_path)
         # In-memory unify; disk migrates on next UI save
         if "steps" not in self.mission and ("outbound" in self.mission or "inbound" in self.mission):
             self.mission["steps"] = mission_steps(self.mission)
@@ -180,6 +183,9 @@ class FlowEngine:
             self.state = self._blank_state()
         # Client-injected radios for a host with no local DCS/SRS.
         self.remote_radios: srs_radio.RadioState | None = None
+        # Multi-pilot: other flights Tower must sequence against.
+        self.flow_key = ""
+        self.list_departure_peers = None
         # Host queues TX per channel; mutation still runs immediately.
         self.defer_tx = False
         self.pending_tx: dict[str, Any] | None = None
@@ -585,7 +591,9 @@ class FlowEngine:
         if self.config.get("dry_run"):
             pass
         self.airports = load_json(AIRPORTS_PATH)
-        self.mission = load_json(resolve_flow_path(self.config))
+        flow_path = resolve_flow_path(self.config)
+        self.mission = load_json(flow_path)
+        user_keywords.apply_to_mission(self.mission, flow_path)
         if "steps" not in self.mission and ("outbound" in self.mission or "inbound" in self.mission):
             self.mission["steps"] = mission_steps(self.mission)
         self.sync_requested_runway_from_mission()
@@ -721,6 +729,9 @@ class FlowEngine:
             state=self.state,
             template=step.get("template"),
         )
+        held_short = self._hold_short_if_pad_blocked(step, runway)
+        if held_short is not None:
+            return held_short
         freq, mod, tx_name = atc_phrase.step_radio(
             airport, channel, step, state=self.state, config=self.config
         )
@@ -1098,9 +1109,144 @@ class FlowEngine:
         """Stay on this step after Play when the step asks to hold (Bandsaw, or hold=true)."""
         return voice_intent.step_holds_after_play(step)
 
+    _PAD_GATE_TEMPLATES = frozenset(
+        {
+            "lineup",
+            "line_up_and_wait",
+            "rolling_accept",
+            "clear_takeoff",
+            "clear_takeoff_rolling",
+            "clear_takeoff_intersection",
+        }
+    )
+
+    def _hold_short_if_pad_blocked(
+        self, step: dict[str, Any], runway: str
+    ) -> dict[str, Any] | None:
+        """If another flight owns the pad, TX hold short and keep this step."""
+        tmpl = str(step.get("template") or "")
+        spoken = atc_phrase.effective_takeoff_template(
+            tmpl, self.mission, self.state
+        )
+        if tmpl not in self._PAD_GATE_TEMPLATES and spoken not in self._PAD_GATE_TEMPLATES:
+            return None
+        import runway_position as rp
+
+        reason = rp.lineup_pad_block_reason(self, runway)
+        if not reason:
+            if tmpl in ("lineup", "line_up_and_wait") or spoken == "lineup":
+                self.state.pop("departure_hold_short", None)
+            return None
+        return self.issue_departure_hold_short(runway, blocked_step=step)
+
+    def issue_departure_hold_short(
+        self,
+        runway: str,
+        *,
+        blocked_step: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        """Tower hold short — do not line up while another flight owns the pad."""
+        airport = self.airport()
+        opus, weather = atc_phrase.resolve_opus_and_metar(self.config, airport["icao"])
+        if not opus:
+            override = atc_phrase.callsign_override(self.config)
+            opus = atc_phrase.synthetic_flight_context(override or "CALLSIGN")
+        callsign = opus.radio_callsign
+        self.state.pop("pending_takeoff_offer", None)
+        self.state["takeoff_offer_rolled"] = True
+        self.state["departure_hold_short"] = True
+        atc_phrase.set_takeoff_mode(
+            "lineup", mission=self.mission, state=self.state, clear_offer=True
+        )
+        hold_step = {
+            "id": "twr_departure_hold_short",
+            "label": "Hold short",
+            "channel": "tower",
+            "phase": "departure",
+            "template": "hold_short",
+            "mode": "tts",
+        }
+        text, tx_name, freq, mod = atc_phrase.build_flow_step_phrase(
+            airport,
+            "tower",
+            "hold_short",
+            callsign,
+            weather,
+            runway,
+            opus=opus,
+            step=hold_step,
+            mission=self.mission,
+            state=self.state,
+            config=self.config,
+        )
+        voice_name, _ = atc_phrase.voice_for_step(self.config, "tower", hold_step)
+        self.state["last_step_id"] = hold_step["id"]
+        code = self.emit_radio(
+            text=text,
+            tx_name=tx_name,
+            freq=freq,
+            mod=mod,
+            channel="tower",
+            voice_override=voice_name,
+            step=hold_step,
+        )
+        detail = {
+            "step_id": (blocked_step or {}).get("id") or hold_step["id"],
+            "label": "Hold short",
+            "channel": "tower",
+            "freq": freq,
+            "callsign": callsign,
+            "runway": runway,
+            "mode": "tts",
+            "voice": voice_name,
+            "text": text,
+            "exit_code": code,
+            "departure_hold_short": True,
+        }
+        if getattr(self, "defer_tx", False):
+            self._deferred_readback = (
+                hold_step,
+                detail,
+                airport,
+                opus,
+                weather,
+                runway,
+            )
+        else:
+            self._record_readback_expectation(
+                hold_step, detail, airport, opus, weather, runway
+            )
+        self.save_state()
+        return detail
+
+    def maybe_release_departure_hold(self) -> dict[str, Any] | None:
+        """When the pad is free, issue the LUAW this flight already asked for."""
+        if not self.state.get("departure_hold_short"):
+            return None
+        import runway_position as rp
+
+        if rp.lineup_pad_blocked(self):
+            return None
+        if self.state.get("awaiting_readback"):
+            return None
+        try:
+            last_at = float(self.state.get("last_tx_at") or 0.0)
+        except (TypeError, ValueError):
+            last_at = 0.0
+        if last_at and (time.time() - last_at) < 5.0:
+            return None
+        self.state.pop("departure_hold_short", None)
+        self.save_state()
+        for step in self.steps:
+            if str(step.get("template") or "") == "lineup":
+                return self.play_id(str(step.get("id")))
+        return None
+
     def _hold_cursor_after_tx(self, step: dict[str, Any] | None) -> bool:
         """Hold after TX when more per-ship landing clearances remain."""
         if str(self.state.get("last_tx_template") or "") == "clearance_amendment":
+            return True
+        if self.state.get("departure_hold_short"):
             return True
         if self._hold_cursor_after_play(step):
             return True

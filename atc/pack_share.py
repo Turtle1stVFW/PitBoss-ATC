@@ -28,6 +28,7 @@ SKIP_DIR_NAMES = {
 SKIP_SUFFIXES = {".pyc", ".pyo", ".log", ".bak", ".user"}
 SKIP_NAMES = {
     "config.json",
+    "user_keywords.json",
     "flow_state.json",
     "tts_usage.json",
     "ownship_inject.json",
@@ -109,7 +110,7 @@ def main() -> int:
     print(f"Wrote {out}")
     print(f"Build {version.display()}")
     print("Send that zip plus PILOT-SETUP.md, the ATC hostname, and the shared token.")
-    print("Do not add config.json or atc/secrets/*.json.")
+    print("Do not add config.json, user_keywords.json, or atc/secrets/*.json.")
     return 0
 
 

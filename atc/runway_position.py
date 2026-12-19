@@ -2119,3 +2119,207 @@ class PositionTracker:
         if not status.has_eor_area:
             status.reason = f"no EOR area drawn for {rwy}"
         return status
+
+
+# --- departure lineup-pad occupancy ---------------------------------------
+#
+# A second flight must not be told to line up while another flight still owns
+# the pad: lined up awaiting takeoff, or cleared but not yet rolling.
+
+_LUAW_PAD_TEMPLATES = frozenset({"lineup", "line_up_and_wait"})
+_TAKEOFF_PAD_TEMPLATES = frozenset(
+    {"clear_takeoff", "clear_takeoff_rolling", "clear_takeoff_intersection"}
+)
+_PAD_TRACKERS: dict[str, PositionTracker] = {}
+
+
+def lineup_fix_started_roll(
+    fix: UnitFix,
+    *,
+    settled_speed: float = DEFAULTS["position_settled_speed_mps"],
+) -> bool:
+    """True when this ship is no longer settled in the lineup pad."""
+    if fix.in_position:
+        return False
+    if fix.speed_mps is not None and float(fix.speed_mps) > float(settled_speed):
+        return True
+    # Left the pad, or never settled after the takeoff clearance.
+    return not fix.in_position
+
+
+def flight_started_takeoff_roll(
+    status: FlightStatus,
+    *,
+    settled_speed: float = DEFAULTS["position_settled_speed_mps"],
+) -> bool | None:
+    """
+    True when every member of the flight has started the takeoff roll.
+
+    None when the feed cannot say — caller falls back to ATC state.
+    """
+    if not status.ok or not status.fixes:
+        return None
+    return all(
+        lineup_fix_started_roll(fix, settled_speed=settled_speed)
+        for fix in status.fixes
+    )
+
+
+def _peer_tracker(key: str) -> PositionTracker:
+    tracker = _PAD_TRACKERS.get(key)
+    if tracker is None:
+        tracker = PositionTracker()
+        _PAD_TRACKERS[key] = tracker
+    return tracker
+
+
+def _engine_departure_runway(engine: Any) -> str:
+    state = getattr(engine, "state", None)
+    mission = getattr(engine, "mission", None)
+    config = getattr(engine, "config", None)
+    if isinstance(state, dict):
+        stuck = atc_phrase.normalize_runway(state.get("departure_runway"))
+        if stuck:
+            return stuck
+    try:
+        airport = engine.airport()
+    except Exception:
+        return ""
+    try:
+        opus, weather = atc_phrase.resolve_opus_and_metar(
+            config or {}, airport.get("icao")
+        )
+        return atc_phrase.normalize_runway(
+            atc_phrase.pick_departure_runway(
+                airport,
+                weather,
+                opus,
+                config,
+                mission=mission,
+                state=state if isinstance(state, dict) else None,
+            )
+        ) or ""
+    except Exception:
+        return ""
+
+
+def _engine_lineup_runways(engine: Any, runway: str) -> set[str]:
+    """Assigned runway, plus a parallel this LUAW would have to cross."""
+    needed: set[str] = set()
+    rwy = atc_phrase.normalize_runway(runway) or str(runway or "").strip().upper()
+    if rwy:
+        needed.add(rwy)
+    try:
+        airport = engine.airport()
+        taxi = atc_phrase.resolve_taxi_route(
+            airport,
+            rwy,
+            opus=None,
+            config=getattr(engine, "config", None),
+        )
+        cross = atc_phrase.normalize_runway(
+            (taxi or {}).get("departure_cross")
+        )
+        if cross:
+            needed.add(cross)
+    except Exception:
+        pass
+    return needed
+
+
+def _peer_started_roll(engine: Any, runway: str) -> bool | None:
+    """CAOC / map-jet verdict for this peer, or None if the feed is silent."""
+    config = getattr(engine, "config", None) or {}
+    try:
+        airport = engine.airport()
+    except Exception:
+        return None
+    callsign = (
+        atc_phrase.cached_radio_callsign(config)
+        or atc_phrase.callsign_override(config)
+        or ""
+    )
+    try:
+        opus, _weather = atc_phrase.resolve_opus_and_metar(
+            config, airport.get("icao")
+        )
+    except Exception:
+        opus = None
+    key = str(getattr(engine, "flow_key", "") or id(engine))
+    try:
+        status = _peer_tracker(key).evaluate(
+            config,
+            airport,
+            runway,
+            callsign=callsign or None,
+            opus=opus,
+            lock_runway=True,
+        )
+    except Exception:
+        return None
+    return flight_started_takeoff_roll(
+        status,
+        settled_speed=rule(config, "position_settled_speed_mps"),
+    )
+
+
+def peer_reserves_lineup_pad(engine: Any, runway: str) -> bool:
+    """True when this flight still owns `runway`'s lineup pad."""
+    state = getattr(engine, "state", None)
+    if not isinstance(state, dict):
+        return False
+    peer_rwy = _engine_departure_runway(engine)
+    want = atc_phrase.normalize_runway(runway) or str(runway or "").strip().upper()
+    if not want or not peer_rwy or peer_rwy != want:
+        return False
+    last = str(state.get("last_tx_template") or "").strip().lower()
+    if last in _LUAW_PAD_TEMPLATES:
+        return True
+    if last not in _TAKEOFF_PAD_TEMPLATES:
+        return False
+    started = _peer_started_roll(engine, want)
+    if started is None:
+        # No position feed — release once takeoff clearance is out.
+        return False
+    return not started
+
+
+def departure_peers(engine: Any) -> list[Any]:
+    fn = getattr(engine, "list_departure_peers", None)
+    if not callable(fn):
+        return []
+    try:
+        rows = fn()
+    except Exception:
+        return []
+    out: list[Any] = []
+    for row in rows or []:
+        if row is None or row is engine:
+            continue
+        out.append(row)
+    return out
+
+
+def lineup_pad_block_reason(engine: Any, runway: str | None = None) -> str:
+    """
+    Why this flight cannot take the lineup pad, or "" when the pad is free.
+
+    Same-flight wingmen share one engine / flow_key and do not block each other.
+    """
+    rwy = atc_phrase.normalize_runway(runway) or _engine_departure_runway(engine)
+    if not rwy:
+        return ""
+    needed = _engine_lineup_runways(engine, rwy)
+    my_key = str(getattr(engine, "flow_key", "") or "")
+    for peer in departure_peers(engine):
+        peer_key = str(getattr(peer, "flow_key", "") or "")
+        if my_key and peer_key and my_key == peer_key:
+            continue
+        for pad in needed:
+            if peer_reserves_lineup_pad(peer, pad):
+                return f"runway {pad} occupied"
+    return ""
+
+
+def lineup_pad_blocked(engine: Any, runway: str | None = None) -> bool:
+    return bool(lineup_pad_block_reason(engine, runway))

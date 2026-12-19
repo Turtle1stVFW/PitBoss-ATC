@@ -2471,6 +2471,24 @@ def extras() -> int:
             f"{ready_after_luaw.describe()}"
         )
         bad += 1
+    ready_after_hold = voice_intent.evaluate(
+        "Nellis Tower, Fleece 1, ready for departure",
+        channel="tower",
+        phase="departure",
+        expected="lineup",
+        callsign=CALLSIGN,
+        runways=RUNWAYS,
+        last_tx_template="hold_short",
+        last_tx_channel="tower",
+    )
+    if not ready_after_hold.fired or ready_after_hold.match.intent != "ready_departure":
+        print(
+            f"  FAIL ready for departure after hold short must still fire: "
+            f"{ready_after_hold.describe()}"
+        )
+        bad += 1
+    else:
+        print("ready for departure after hold short still allowed")
     # After Departure radar, "with you" must not replay check-in (or steal Ops).
     again_dep = voice_intent.evaluate(
         "Departure, Fleece 1, with you",
@@ -4714,6 +4732,53 @@ def extras() -> int:
                 "SFO multi — low approach clear, on the go (no GO AROUND), "
                 "High Key / closed, option still for pattern"
             )
+
+        leftover = {
+            "active_recovery": "tactical_overhead",
+            "approach_plan": {"pattern": "tactical_overhead", "runway": "21R"},
+            "sfo_pattern_open": True,
+            "sfo_phase": "cleared",
+            "awaiting_on_the_go": True,
+            "landing_intent": "low_approach",
+            "last_tx_template": "clear_land",
+        }
+        leftover_text = atc_phrase.build_go_around(
+            nellis, "Fleece 1", "21R", state=dict(leftover)
+        )
+        leftover_plan = atc_phrase.assign_go_around_plan(
+            nellis, runway="21R", state=dict(leftover)
+        )
+        tower_hold = atc_phrase.build_template_text(
+            nellis,
+            "hold_short",
+            "Fleece 1",
+            type("W", (), {"wind_dir": 210, "wind_speed_kt": 8, "altimeter_inhg": 29.92})(),
+            "21R",
+            channel="tower",
+        )
+        ground_hold = atc_phrase.build_template_text(
+            nellis,
+            "hold_short",
+            "Fleece 1",
+            type("W", (), {"wind_dir": 210, "wind_speed_kt": 8, "altimeter_inhg": 29.92})(),
+            "21R",
+            channel="ground",
+        )
+        if (
+            "high key" in leftover_text.lower()
+            or str(leftover_plan.get("kind") or "") == "sfo_continue"
+            or "Tower" not in tower_hold
+            or "hold short runway" not in tower_hold.lower()
+            or "Ground" not in ground_hold
+        ):
+            print(
+                f"  FAIL leftover SFO / Tower hold short: "
+                f"text={leftover_text!r} plan={leftover_plan} "
+                f"tower={tower_hold!r} ground={ground_hold!r}"
+            )
+            bad += 1
+        else:
+            print("overhead on-the-go ignores leftover SFO; Tower hold short wording")
 
         # Fly kneeboard must tip how to leave the SFO (optional_limit=3).
         sfo_cues = voice_intent.suggestions(

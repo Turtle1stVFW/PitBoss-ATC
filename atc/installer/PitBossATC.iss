@@ -37,6 +37,31 @@ Name: "desktopicon"; Description: "Create a desktop shortcut"; GroupDescription:
 
 [Files]
 Source: "{#Staging}\*"; DestDir: "{app}"; Flags: recursesubdirs createallsubdirs ignoreversion
+Source: "{#Staging}\atc\user_keywords.py"; DestDir: "{tmp}"; Flags: dontcopy
+
+[Code]
+function PrepareToInstall(var NeedsRestart: Boolean): String;
+var
+  ResultCode: Integer;
+  Py: String;
+  AtcDir: String;
+begin
+  Result := '';
+  AtcDir := ExpandConstant('{app}\atc');
+  Py := AtcDir + '\runtime\python.exe';
+  if FileExists(Py) and DirExists(AtcDir + '\flows') then
+  begin
+    ExtractTemporaryFile('user_keywords.py');
+    Exec(
+      Py,
+      '"' + ExpandConstant('{tmp}\user_keywords.py') + '" --harvest --atc-dir "' + AtcDir + '"',
+      '',
+      SW_HIDE,
+      ewWaitUntilTerminated,
+      ResultCode
+    );
+  end;
+end;
 
 [Icons]
 Name: "{group}\PitBoss ATC"; Filename: "{app}\atc\Open-Flight-Flow.cmd"; WorkingDir: "{app}\atc"; IconFilename: "{app}\atc\PitBossATC.ico"; AppUserModelID: "PitBossATC.FlightFlow"

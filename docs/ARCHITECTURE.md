@@ -121,6 +121,7 @@ flowchart LR
 | File / dir | Role |
 |------------|------|
 | `atc/config.json` | From `config.example.json`: Opus, TTS, `flow_file`, ports, Squadron, controls, gates |
+| `atc/user_keywords.json` | Per-PC custom step phrases; kept across updates (gitignored, not packed) |
 | `atc/airports.json` | Per-field SRS host/freqs, runways, taxi, **zones**, calibrated flag |
 | `atc/flows/*.json` | Mission timelines (`steps`, templates, triggers, voice phrases) |
 | `atc/approaches/` | VFR recoveries / instrument plates (e.g. Nellis NAFBI rules) |

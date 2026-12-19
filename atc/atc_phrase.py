@@ -3078,6 +3078,8 @@ def assign_approach_plan(
         state["approach_runway"] = plan.get("runway")
         state["hold_active"] = bool(state.get("hold_active"))
         state["vectors_active"] = bool(state.get("vectors_active"))
+        if normalize_recovery_key(plan.get("pattern"), default="") not in SFO_RECOVERIES:
+            clear_sfo_state(state)
     return plan
 
 
@@ -5007,6 +5009,7 @@ _SORTIE_STATE_CACHE_KEYS = (
     "requested_runway",
     "requested_runway_scope",
     "departure_runway",
+    "departure_hold_short",
     "active_takeoff_mode",
     "pending_takeoff_offer",
     "takeoff_offer_rolled",
@@ -7514,6 +7517,7 @@ def commit_option_full_stop(
     set_landing_intent(LANDING_INTENT_FULL_STOP, state=state, mission=mission)
     if isinstance(state, dict):
         state.pop("awaiting_on_the_go", None)
+        clear_sfo_state(state)
         for key in (
             "landing_cleared_seats",
             "landing_ships_total",
@@ -7579,6 +7583,10 @@ def is_sfo_recovery(
         rec = resolve_active_recovery(None, mission, state=state)
     if rec in SFO_RECOVERIES:
         return True
+    # A live overhead / straight-in / instrument recovery wins over leftover
+    # SFO flags from an earlier pattern this sortie.
+    if rec:
+        return False
     # Sticky while the jet is still flying SFO patterns (UI recovery may drift).
     return bool(isinstance(state, dict) and state.get("sfo_pattern_open"))
 
@@ -7587,6 +7595,14 @@ def sfo_pattern_is_open(state: dict[str, Any] | None = None) -> bool:
     """True from SFO approve until closed-traffic exit / full stop ends the pattern."""
     if not isinstance(state, dict):
         return False
+    rec = normalize_recovery_key(state.get("active_recovery"), default="")
+    if rec and rec not in SFO_RECOVERIES:
+        return False
+    plan = state.get("approach_plan")
+    if isinstance(plan, dict):
+        plan_pat = normalize_recovery_key(plan.get("pattern") or "", default="")
+        if plan_pat and plan_pat not in SFO_RECOVERIES:
+            return False
     if state.get("sfo_pattern_open"):
         return True
     if sfo_phase(state) in (
@@ -7600,6 +7616,19 @@ def sfo_pattern_is_open(state: dict[str, Any] | None = None) -> bool:
         return True
     ga = state.get("go_around_plan")
     return bool(isinstance(ga, dict) and str(ga.get("kind") or "") == "sfo_continue")
+
+
+def clear_sfo_state(state: dict[str, Any] | None = None) -> None:
+    """Drop SFO bookkeeping for this flight only."""
+    if not isinstance(state, dict):
+        return
+    for key in (
+        "sfo_phase",
+        "sfo_pattern_open",
+        "sfo_base_key_pending",
+        "sfo_high_key_ft",
+    ):
+        state.pop(key, None)
 
 
 def sfo_clearance_due(state: dict[str, Any] | None) -> bool:
@@ -7703,9 +7732,8 @@ def assign_sfo_plan(
     prior = resolve_active_recovery(None, mission, state=state)
     if prior in _OVERHEAD_RECOVERIES:
         _remember_overhead_recovery(prior, state=state)
-    for src in (state, mission):
-        if isinstance(src, dict):
-            src["active_recovery"] = rec
+    if isinstance(state, dict):
+        state["active_recovery"] = rec
     if isinstance(state, dict):
         state["sfo_phase"] = "approved"
         state["sfo_pattern_open"] = True
@@ -7805,9 +7833,7 @@ def note_sfo_continue_after_go_around(
             rec = plan_rec
         else:
             rec = "sfo_overhead"
-    for src in (state, mission):
-        if isinstance(src, dict):
-            src["active_recovery"] = rec
+    state["active_recovery"] = rec
     state["sfo_phase"] = "approved"
     state["sfo_pattern_open"] = True
     state.pop("sfo_base_key_pending", None)
@@ -7853,10 +7879,7 @@ def exit_sfo_for_closed_traffic(
     Clears SFO phase and restores an overhead pattern so Tower can clear to land.
     """
     if isinstance(state, dict):
-        state.pop("sfo_phase", None)
-        state.pop("sfo_pattern_open", None)
-        state.pop("sfo_base_key_pending", None)
-        state.pop("sfo_high_key_ft", None)
+        clear_sfo_state(state)
         state.pop("awaiting_on_the_go", None)
         for key in (
             "landing_cleared_seats",
@@ -8064,7 +8087,8 @@ def assign_go_around_plan(
         ap0 = state.get("approach_plan")
         if isinstance(ap0, dict):
             plan_pat = normalize_recovery_key(ap0.get("pattern") or "", default="")
-    was_sfo = (
+    live_non_sfo = bool(rec) and rec not in SFO_RECOVERIES
+    was_sfo = (not live_non_sfo) and (
         rec in SFO_RECOVERIES
         or plan_pat in SFO_RECOVERIES
         or sfo_pattern_is_open(state)
@@ -8204,9 +8228,8 @@ def _apply_reentry_straight_in(
     state: dict[str, Any] | None = None,
 ) -> None:
     """Flex / Duck: live recovery becomes straight-in for the come-back."""
-    for src in (state, mission):
-        if isinstance(src, dict):
-            src["active_recovery"] = "straight_in"
+    if isinstance(state, dict):
+        state["active_recovery"] = "straight_in"
     if not isinstance(state, dict):
         return
     plan = dict(state.get("approach_plan") or {})
@@ -8232,10 +8255,8 @@ def _apply_closed_traffic_overhead(
     if rec not in _OVERHEAD_RECOVERIES:
         current = resolve_active_recovery(None, mission, state=state)
         rec = current if current in _OVERHEAD_RECOVERIES else "tactical_overhead"
-    for src in (state, mission):
-        if isinstance(src, dict):
-            src["active_recovery"] = rec
     if isinstance(state, dict):
+        state["active_recovery"] = rec
         plan = dict(state.get("approach_plan") or {})
         if plan:
             plan["pattern"] = rec
@@ -12813,6 +12834,25 @@ def build_readback_checklist(
             )
         return items
 
+    if tmpl == "hold_short":
+        rwy = normalize_runway(runway) or str(runway or "").strip()
+        if rwy:
+            add(
+                "runway",
+                "Runway",
+                rwy,
+                f"runway {speak_runway(rwy)}",
+                hinge=True,
+            )
+        add(
+            "hold_short",
+            "Hold short",
+            rwy or "hold short",
+            f"hold short runway {speak_runway(rwy)}" if rwy else "hold short",
+            hinge=True,
+        )
+        return items
+
     if tmpl == "go_around":
         ga = dict((state or {}).get("go_around_plan") or {}) if isinstance(state, dict) else {}
         kind = str(ga.get("kind") or "closed_traffic")
@@ -14773,7 +14813,8 @@ def build_template_text(
             f"{speak_freq(float(tower['freq_mhz']))}"
         )
     if template == "hold_short":
-        return f"{cs}, {name} Ground, hold short runway {rwy}."
+        agency = "Tower" if str(channel or "").strip().lower() == "tower" else "Ground"
+        return f"{cs}, {name} {agency}, hold short runway {rwy}."
     if template == "contact_tower":
         if twr_local:
             return with_freq_handoff_closer(
