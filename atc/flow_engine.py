@@ -1996,6 +1996,56 @@ def make_handler(engine: FlowEngine) -> type[BaseHTTPRequestHandler]:
             path = parsed.path.rstrip("/") or "/"
             qs = parse_qs(parsed.query)
             try:
+                if path.startswith("/crewchief"):
+                    # The crew chief is local to this PC and has nothing to do
+                    # with the flow, so it is answered before the flow reloads.
+                    chief = getattr(engine, "crew_chief", None)
+                    if chief is None or not getattr(chief, "enabled", False):
+                        self._send(
+                            200,
+                            _html_ok("Crew chief", "Off — turn it on in Setup → Controls."),
+                        )
+                        return
+                    if path == "/crewchief/status":
+                        data = json.dumps(chief.status(), indent=2).encode("utf-8")
+                        self._send(200, data, "application/json")
+                        return
+                    if path == "/crewchief/reset":
+                        chief.reset("reset from a button")
+                        self._send(200, _html_ok("Crew chief", "Back to the comms check"))
+                        return
+                    if path == "/crewchief/skip":
+                        skipped = chief.skip()
+                        self._send(
+                            200,
+                            _html_ok("Crew chief", f"Skipped: {skipped}" if skipped else "Nothing to skip"),
+                        )
+                        return
+                    if path == "/crewchief/ground":
+                        # A ground crew request from a button: ?cmd=chocks_on …
+                        cmd = (qs.get("cmd") or [""])[0].strip().lower()
+                        known = list(chief.ground_commands())
+                        if cmd not in known:
+                            self._send(
+                                400,
+                                _html_ok(
+                                    "Crew chief",
+                                    "Use /crewchief/ground?cmd= with one of: " + ", ".join(known),
+                                ),
+                            )
+                            return
+                        outcome = chief.ground_command(cmd)
+                        self._send(200, _html_ok("Crew chief", str(outcome.get("detail") or "")))
+                        return
+                    self._send(
+                        404,
+                        _html_ok(
+                            "Crew chief",
+                            "Endpoints: /crewchief/status /crewchief/reset /crewchief/skip "
+                            "/crewchief/ground?cmd=chocks_on",
+                        ),
+                    )
+                    return
                 engine.reload()
                 if path == "/status":
                     data = json.dumps(engine.status(), indent=2).encode("utf-8")
@@ -2061,7 +2111,9 @@ def make_handler(engine: FlowEngine) -> type[BaseHTTPRequestHandler]:
                     200,
                     _html_ok(
                         "PitBoss ATC",
-                        "Endpoints: /next /back /reset /flip /play?id=... /seek?n=7 /seek_next /seek_prev /status",
+                        "Endpoints: /next /back /reset /flip /play?id=... /seek?n=7 /seek_next /seek_prev /status "
+                        "/crewchief/status /crewchief/reset /crewchief/skip "
+                        "/crewchief/ground?cmd=chocks_on",
                     ),
                 )
             except Exception as exc:  # noqa: BLE001

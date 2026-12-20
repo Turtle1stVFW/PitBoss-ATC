@@ -50,7 +50,7 @@ First launch copies `config.example.json` → `config.json` if needed. Do not co
 | `DCS-SR-ExternalAudio.exe` + DLLs | Slim Windows build with `--ip` / hostname support |
 | `runtimes\win-x64\` | Native Speech / gRPC libs |
 | `atc\` | Flow planner, phrase board, Stream Deck scripts |
-| `atc\Install-DCS-Radio-Export.cmd` | Auto-install DCS Export hook for the freq gate (installer-safe) |
+| `atc\Install-DCS-Radio-Export.cmd` | Auto-install DCS Export hook for the freq gate and crew chief (installer-safe) |
 | `docs\` | Maintainer architecture / flow overview ([docs/README.md](docs/README.md)) |
 | `patches\` | Source files + rebuild instructions for the `--ip` patch |
 
@@ -59,7 +59,8 @@ First launch copies `config.example.json` → `config.json` if needed. Do not co
 See [docs/PATCHES.md](docs/PATCHES.md). Upstream project: [ciribob/DCS-SimpleRadioStandalone](https://github.com/ciribob/DCS-SimpleRadioStandalone) (GPL-3.0).
 | `DCS-SR-ExternalAudio.exe` | Slim Windows build with `--ip` / hostname support |
 | `atc\` | Flow planner, Fly tab, voice, Host/Client |
-| `atc\dcs\` | DCS radio-export hook (frequency gate) |
+| `atc\dcs\` | DCS scripts (frequency gate, crew chief cockpit feed, ground crew hook) |
+| `atc\crew_chief\` | F-16C crew chief script and sounds (local intercom, not SRS) |
 | `tools\` | Zone editor / map-jet tester |
 | `patches\` | Source + rebuild notes for the `--ip` patch |
 

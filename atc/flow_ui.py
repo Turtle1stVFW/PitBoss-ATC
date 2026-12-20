@@ -42,6 +42,10 @@ sys.path.insert(0, str(HERE))
 
 import app_diag  # noqa: E402
 import app_icon  # noqa: E402
+import audio_out  # noqa: E402
+import cockpit_link  # noqa: E402
+import crew_chief  # noqa: E402
+import ground_crew_link  # noqa: E402
 import atc_phrase  # noqa: E402
 import atc_client  # noqa: E402
 import atc_net  # noqa: E402
@@ -232,6 +236,11 @@ class MissionPlanner(tk.Tk):
         self._trigger_lock = threading.Lock()
         self._trigger_last: dict[str, float] = {}
         self._voice: voice_engine.VoiceController | None = None
+        # Crew chief (F-16C intercom). Local to this PC: built on first use.
+        self._cockpit_link: Any = None
+        self._chief_player: Any = None
+        self._crew_chief: Any = None
+        self._crew_chief_error = ""
         self._zone_proc: subprocess.Popen[bytes] | None = None
         self._airports_mtime = self._airports_mtime_now()
         self._atc_server: atc_server.AtcServer | None = None
@@ -268,6 +277,7 @@ class MissionPlanner(tk.Tk):
         self._apply_voice()
         self._sync_atc_runtime()
         self._schedule_freq_gate_poll()
+        self._schedule_crew_chief_poll()
         self._schedule_position_poll()
         self._schedule_airports_poll()
         self.protocol("WM_DELETE_WINDOW", self._on_close)
@@ -523,6 +533,7 @@ class MissionPlanner(tk.Tk):
                 self._voice.stop()
         except Exception:
             pass
+        self._stop_crew_chief(close_audio=True)
         try:
             self._srs_link_active = False
             self._cancel_srs_link_tick()
@@ -698,37 +709,176 @@ class MissionPlanner(tk.Tk):
                 self._fly_position_lbl.configure(fg=C_MUTED)
 
     def _install_dcs_radio_export(self) -> None:
-        """Copy ATC-RadioExport.lua and patch Export.lua in each DCS profile."""
+        """Copy the PitBoss DCS scripts and hook Export.lua in each DCS profile."""
         results = install_dcs_radio_export.install_all()
         report = install_dcs_radio_export.format_install_report(results)
         ok = all(r.get("ok") for r in results) if results else False
-        if ok:
-            messagebox.showinfo(
-                "DCS radio export",
-                "Installed for in-jet frequency gate.\n\n"
-                f"{report}\n\n"
-                "Restart DCS if it is already running. The SRS Export.lua line is left alone.",
+        if not ok:
+            messagebox.showerror("DCS export", report or "Install failed.")
+            return
+        extra = self._offer_ground_crew_bridge()
+        extra += self._offer_ground_crew_panel()
+        messagebox.showinfo(
+            "DCS export",
+            "Installed the in-jet frequency gate, the crew chief cockpit feed "
+            "and the ground crew hook.\n\n"
+            f"{report}{extra}\n\n"
+            "Restart DCS if it is already running. The scripts only talk to "
+            "this PC. The SRS Export.lua line is left alone.",
+        )
+        self._ping_ground_crew()
+
+    def _offer_ground_crew_bridge(self) -> str:
+        """
+        Ask before letting Saved Games hooks reach the DCS radio menu.
+
+        The ground crew hook needs that on recent DCS. Nothing is written
+        unless the pilot says yes. Returns a line for the install report.
+        """
+        rows = install_dcs_radio_export.status_all()
+        if not rows or all(row.get("bridge_allowed") for row in rows):
+            return ""
+        notice = install_dcs_radio_export.bridge_notice()
+        if not messagebox.askyesno(
+            "Ground crew bridge",
+            notice + "\n\nAllow it now? DCS must be restarted afterwards.",
+        ):
+            return (
+                "\n\nThe ground crew bridge was not allowed. Chocks, ground power, "
+                "rearm and repair will not reach DCS until it is. Install DCS export… "
+                "asks again."
             )
-        else:
-            messagebox.showerror("DCS radio export", report or "Install failed.")
+        allowed = install_dcs_radio_export.allow_bridge_all()
+        text = install_dcs_radio_export.format_install_report(allowed)
+        if allowed and all(row.get("ok") for row in allowed):
+            return "\n\n" + text + "\nRestart DCS for the permission to take effect."
+        return "\n\nCould not write the permission:\n" + text
+
+    def _offer_ground_crew_panel(self) -> str:
+        """
+        Ask before adding the radio menu block a multiplayer client needs.
+
+        VAICOM reaches the ground crew the same way: its listener lives in
+        DCS's radio menu file. Nothing is written unless the pilot says yes.
+        """
+        rows = install_dcs_radio_export.panel_status_all()
+        if not rows or all(row.get("panel_ready") for row in rows):
+            return ""
+        if not messagebox.askyesno(
+            "Ground crew in multiplayer",
+            install_dcs_radio_export.PANEL_NOTICE
+            + "\n\nAdd it now? DCS must be restarted afterwards.",
+        ):
+            return (
+                "\n\nThe multiplayer radio menu block was not added. Single player "
+                "can still use the Saved Games hook. Install DCS export… asks again."
+            )
+        allowed = install_dcs_radio_export.allow_panel_all()
+        text = install_dcs_radio_export.format_install_report(allowed)
+        if allowed and all(row.get("ok") for row in allowed):
+            return "\n\n" + text + "\nRestart DCS for the radio menu block to take effect."
+        return "\n\nCould not write the radio menu block:\n" + text
 
     def _status_dcs_radio_export(self) -> None:
         rows = install_dcs_radio_export.status_all()
         if not rows:
             messagebox.showinfo(
-                "DCS radio export",
+                "DCS export",
                 "No DCS Saved Games profiles found yet.\n"
-                "Run Install DCS radio export… to create the default profile hooks.",
+                "Run Install DCS export… to create the default profile hooks.",
             )
             return
+
+        def mark(flag: Any) -> str:
+            return "yes" if flag else "no"
+
         lines = []
         for row in rows:
             name = Path(row["profile"]).name
-            state = "ready" if row["ready"] else "not installed"
-            lines.append(
-                f"{name}: {state}  (script={row['lua_present']}, Export.lua hook={row['export_hooked']})"
+            if row.get("ready"):
+                state = "ready"
+            elif row.get("outdated"):
+                state = "out of date — run Install DCS export… again"
+            else:
+                state = "not installed"
+            hook = "yes" if row.get("ground_ready") else (
+                "out of date" if row.get("hook_outdated") else "no"
             )
-        messagebox.showinfo("DCS radio export", "\n".join(lines))
+            allowed = ", ".join(row.get("bridge_states") or []) or "not added"
+            lines.append(
+                f"{name}: {state}\n"
+                f"    frequency gate script: {mark(row.get('radio_lua_present'))}"
+                f"   ·   crew chief script: {mark(row.get('cockpit_lua_present'))}"
+                f"   ·   Export.lua hook: {mark(row.get('export_hooked'))}\n"
+                f"    ground crew hook: {hook}"
+                f"   ·   autoexec.cfg permission: {allowed}"
+            )
+        for row in install_dcs_radio_export.panel_status_all():
+            if row.get("panel_ready"):
+                panel = "yes"
+            elif row.get("panel_present"):
+                panel = "out of date"
+            else:
+                panel = "no"
+            lines.append(
+                f"{Path(row['root']).name}: multiplayer radio menu block: {panel}"
+            )
+        link = self._cockpit_link
+        if link is not None:
+            lines.append("")
+            lines.append(f"Crew chief feed right now: {link.describe()}")
+        lines.append("")
+        lines.append(self._ground_link_text(ground_crew_link.GroundCrewLink().ping(timeout=1.2)))
+        messagebox.showinfo("DCS export", "\n".join(lines))
+
+    @staticmethod
+    def _ground_link_text(reply: Any) -> str:
+        """One Setup line for a ground-crew ping."""
+        if getattr(reply, "ready", False):
+            state = str(getattr(reply, "state", "") or "DCS")
+            return f"Ground crew: connected (radio menu in the “{state}” state)."
+        reason = str(getattr(reply, "reason", "") or "")
+        if reason == "blocked":
+            return (
+                "Ground crew: DCS did not let the hook reach the radio menu. "
+                "Install DCS export…, allow the radio menu block for multiplayer, "
+                "and restart DCS."
+            )
+        if reason == ground_crew_link.REASON_NO_ANSWER:
+            return (
+                "Ground crew: DCS did not answer. Install the export, restart DCS, "
+                "and be in a mission."
+            )
+        text = str(getattr(reply, "text", "") or reason or "no answer")
+        return f"Ground crew: {text}"
+
+    def _ping_ground_crew(self) -> None:
+        """Ask the DCS hook whether it is there, off the UI thread."""
+        if not hasattr(self, "var_chief_ground"):
+            return
+        if getattr(self, "_chief_ground_pinging", False):
+            return
+        self._chief_ground_pinging = True
+        self.var_chief_ground.set("Ground crew: checking…")
+
+        def work() -> None:
+            try:
+                reply = ground_crew_link.GroundCrewLink().ping(timeout=1.2)
+                text = self._ground_link_text(reply)
+            except Exception as exc:  # noqa: BLE001
+                text = f"Ground crew: {type(exc).__name__}: {exc}"
+
+            def done() -> None:
+                self._chief_ground_pinging = False
+                if hasattr(self, "var_chief_ground"):
+                    self.var_chief_ground.set(text)
+
+            try:
+                self.after(0, done)
+            except tk.TclError:
+                pass
+
+        threading.Thread(target=work, name="atc-ground-ping", daemon=True).start()
 
     def _eam_seed_freqs(self) -> list[float]:
         saved = self.config_data.get("freq_gate_eam_freqs") or []
@@ -3670,16 +3820,27 @@ class MissionPlanner(tk.Tk):
             if hasattr(self, "var_voice_nlu"):
                 self.config_data["voice_nlu_enabled"] = bool(self.var_voice_nlu.get())
 
+        # The crew chief shares the microphone and the model, so it is brought
+        # up first and the recogniser then opens for whichever is enabled.
+        self._apply_crew_chief()
+
         if self._voice is None:
             self._voice = voice_engine.VoiceController(
                 on_intent=self._on_voice_intent,
                 on_status=self._on_voice_status,
                 on_transcript=self._on_voice_transcript,
                 context=self._voice_context,
+                on_intercom=self._on_intercom_text,
+                intercom_prompt=self._intercom_prompt,
             )
         warnings = self._voice.start(self.config_data)
+        self._note_crew_chief_warnings(warnings)
         if not self.config_data.get("voice_enabled"):
-            self._set_voice_status("Voice control off")
+            self._set_voice_status(
+                "Voice control off (microphone open for the crew chief intercom)"
+                if self._voice.intercom_enabled
+                else "Voice control off"
+            )
             app_diag.info(app_diag.CAT_VOICE, "voice control off")
         elif warnings:
             self._set_voice_status("; ".join(warnings))
@@ -3718,6 +3879,459 @@ class MissionPlanner(tk.Tk):
                 self._ui_call(note)
 
         threading.Thread(target=work, daemon=True, name="atc-ollama-cpu").start()
+
+    # --- Crew chief (F-16C intercom) -----------------------------------------
+    #
+    # Everything here stays on this PC. The cockpit feed is loopback UDP from
+    # the pilot's own DCS, the chief's voice plays on a local sound device, and
+    # what the pilot says to him is never sent to a Host or to SRS — whatever
+    # the squadron role is.
+
+    def _ensure_crew_chief(self) -> Any:
+        """Build the feed listener, the player and the chief on first use."""
+        if self._cockpit_link is None:
+            self._cockpit_link = cockpit_link.CockpitLink()
+        if self._chief_player is None:
+            self._chief_player = audio_out.AudioPlayer()
+        if self._crew_chief is None:
+            self._crew_chief = crew_chief.CrewChief(
+                self._cockpit_link,
+                self._chief_player,
+                ground=ground_crew_link.GroundCrewLink(),
+            )
+        # Lets the local button URLs (/crewchief/skip …) reach him.
+        self.engine.crew_chief = self._crew_chief
+        return self._crew_chief
+
+    def _read_crew_chief_form(self) -> None:
+        """Setup → Controls crew chief fields → config_data."""
+        if not hasattr(self, "var_chief_enabled"):
+            return
+        self.config_data["crew_chief_enabled"] = bool(self.var_chief_enabled.get())
+        self.config_data["crew_chief_address"] = (
+            "maam" if str(self.var_chief_address.get()).casefold().startswith("ma") else "sir"
+        )
+        try:
+            volume = float(self.var_chief_volume.get())
+        except (tk.TclError, TypeError, ValueError):
+            volume = 0.8
+        self.config_data["crew_chief_volume"] = round(max(0.0, min(1.0, volume)), 2)
+        name = self.var_chief_device.get().strip()
+        index = -1
+        for device in getattr(self, "_chief_devices", []):
+            if str(device["name"]) == name:
+                index = int(device["index"])
+                break
+        if index < 0 and name and name != audio_out.DEFAULT_DEVICE_NAME:
+            # The saved headset is unplugged right now: keep it as the choice.
+            index = int(self.config_data.get("crew_chief_output_device", -1) or -1)
+        elif index < 0:
+            name = ""
+        self.config_data["crew_chief_output_device"] = index
+        self.config_data["crew_chief_output_device_name"] = name
+        if hasattr(self, "var_chief_ground_crew"):
+            self.config_data["crew_chief_ground_crew"] = bool(self.var_chief_ground_crew.get())
+        if hasattr(self, "var_chief_mute_dcs_voice"):
+            self.config_data["crew_chief_mute_dcs_voice"] = bool(self.var_chief_mute_dcs_voice.get())
+
+    def _apply_crew_chief(self) -> None:
+        """Start or stop the crew chief to match config."""
+        self._read_crew_chief_form()
+        self._crew_chief_error = ""
+        if not self.config_data.get("crew_chief_enabled"):
+            self._stop_crew_chief()
+            self._set_chief_status("Crew chief off")
+            if hasattr(self, "var_chief_ground"):
+                self.var_chief_ground.set("")
+            return
+        try:
+            chief = self._ensure_crew_chief()
+            chief.apply_config(self.config_data)
+            if not self._cockpit_link.start():
+                detail = str(self._cockpit_link.status().get("error") or "port in use")
+                self._crew_chief_error = (
+                    f"Cannot listen for the DCS cockpit feed ({detail}). "
+                    "Is another PitBoss already running?"
+                )
+            chief.start()
+            app_diag.info(
+                app_diag.CAT_VOICE,
+                "crew chief on",
+                address=chief.address,
+                device=str(self.config_data.get("crew_chief_output_device_name") or "default"),
+            )
+        except Exception as exc:  # noqa: BLE001
+            self._crew_chief_error = f"Crew chief could not start: {exc}"
+            app_diag.error(app_diag.CAT_VOICE, self._crew_chief_error)
+        self._set_chief_status(self._crew_chief_error or "Crew chief on")
+        if self.config_data.get("crew_chief_ground_crew", True):
+            self._ping_ground_crew()
+        elif hasattr(self, "var_chief_ground"):
+            self.var_chief_ground.set("Ground crew: off")
+
+    def _stop_crew_chief(self, *, close_audio: bool = False) -> None:
+        chief, link, player = self._crew_chief, self._cockpit_link, self._chief_player
+        try:
+            if chief is not None:
+                chief.apply_config({**self.config_data, "crew_chief_enabled": False})
+                chief.stop()
+        except Exception:  # noqa: BLE001
+            pass
+        try:
+            if link is not None:
+                link.stop()
+        except Exception:  # noqa: BLE001
+            pass
+        if close_audio and player is not None:
+            try:
+                player.close()
+            except Exception:  # noqa: BLE001
+                pass
+
+    def _note_crew_chief_warnings(self, warnings: list[str]) -> None:
+        """Show what the recogniser said about the intercom PTT on the Setup frame."""
+        if not self.config_data.get("crew_chief_enabled"):
+            return
+        notes = [w for w in warnings if "ntercom" in w]
+        if self._crew_chief_error:
+            notes.insert(0, self._crew_chief_error)
+        chief = self._crew_chief
+        if chief is not None and chief.device_note:
+            notes.append(chief.device_note)
+        if not mic_capture.supported():
+            notes.append("The microphone needs the voice control packages (run Setup-Pilot).")
+        self._set_chief_status(
+            "; ".join(notes)
+            if notes
+            else "Crew chief on — hold the intercom PTT to talk to him. Fly shows what he is waiting for."
+        )
+
+    def _set_chief_status(self, text: str) -> None:
+        if hasattr(self, "var_chief_status"):
+            self.var_chief_status.set(text)
+
+    def _intercom_prompt(self) -> str:
+        chief = self._crew_chief
+        return chief.prompt() if chief is not None else ""
+
+    def _on_intercom_text(self, text: str) -> None:
+        """The pilot spoke on the intercom PTT (recogniser worker thread)."""
+        chief = self._crew_chief
+        if chief is None:
+            return
+        result = chief.hear(text)
+
+        def show() -> None:
+            heard = str(result.get("text") or "") or "(nothing)"
+            self._voice_log(f"INTERCOM  {heard}  ->  {result.get('detail') or result.get('result')}")
+            self._refresh_crew_chief_strip()
+
+        self._ui_call(show)
+
+    def _learn_chief_ptt(self) -> None:
+        picked = self._pick_joystick_device(title="Learn intercom PTT button", allow_any=True)
+        if picked is None:
+            return
+        kind, device_id = picked
+        previous = self.var_chief_ptt.get()
+        if kind == "joy" and device_id is not None:
+            devices = {int(d["id"]): d for d in joystick.list_devices()}
+            label = (devices.get(int(device_id)) or {}).get("label") or f"id {device_id}"
+            self.var_chief_ptt.set(f"Press the intercom PTT on {label}…")
+            allow_mouse = False
+        else:
+            self.var_chief_ptt.set("Press your intercom PTT button…")
+            allow_mouse = True
+            device_id = None
+
+        def done(binding: dict[str, Any]) -> None:
+            def apply() -> None:
+                normalized = joystick.normalize_binding(binding)
+                self.config_data["crew_chief_ptt"] = [normalized] if normalized else []
+                self.var_chief_ptt.set(joystick.describe_binding(normalized))
+                self._apply_voice()
+
+            self._ui_call(apply)
+
+        def cancel() -> None:
+            if "Press" in self.var_chief_ptt.get():
+                self._joystick.learn_next_press(None)
+                self.var_chief_ptt.set(previous)
+
+        self._joystick.learn_next_press(done, device_id=device_id, allow_mouse=allow_mouse)
+        self.after(15000, cancel)
+
+    def _use_srs_intercom_ptt(self) -> None:
+        found = voice_engine.discover_srs_intercom_ptt()
+        if not found:
+            messagebox.showinfo(
+                "SRS intercom PTT",
+                "SRS has no Intercom PTT bound to a connected device.\n\n"
+                "Bind one in SRS (Controls → Intercom PTT), or use Learn… here "
+                "to pick any spare button.",
+            )
+            return
+        for binding in found:
+            binding.pop("source", None)
+        self.config_data["crew_chief_ptt"] = found
+        self.var_chief_ptt.set(", ".join(joystick.describe_binding(b) for b in found))
+        self._apply_voice()
+
+    def _clear_chief_ptt(self) -> None:
+        self.config_data["crew_chief_ptt"] = []
+        self.var_chief_ptt.set("(none)")
+        self._apply_voice()
+
+    def _capture_chief_ptt_key(self) -> None:
+        def apply(combo: str) -> None:
+            self.config_data["crew_chief_ptt_key"] = combo
+            self.var_chief_ptt_key.set(combo)
+            self.after(250, self._apply_voice)
+
+        self._capture_key(
+            "Hold this key to talk to the crew chief. Use a different key from "
+            "your radio PTT — a key on both is treated as the intercom.",
+            apply,
+        )
+
+    def _clear_chief_ptt_key(self) -> None:
+        self.config_data["crew_chief_ptt_key"] = ""
+        self.var_chief_ptt_key.set("(none)")
+        self._apply_voice()
+
+    def _choose_chief_device(self) -> None:
+        self._chief_devices = audio_out.list_output_devices()
+        names = [str(d["name"]) for d in self._chief_devices]
+        if not names:
+            messagebox.showinfo(
+                "Sound device",
+                "No Windows playback devices found.\n"
+                "Check that your headset is enabled in Sound settings.",
+            )
+            return
+        cur = self.var_chief_device.get().strip()
+        picked = self._pick_list_value(
+            title="Crew chief sound device",
+            heading="Where the crew chief's voice plays (your headset)",
+            choices=names,
+            current=cur if cur in names else names[0],
+        )
+        if picked:
+            self.var_chief_device.set(picked)
+            self._read_crew_chief_form()
+            if self._crew_chief is not None:
+                self._crew_chief.apply_config(self.config_data)
+
+    def _on_chief_volume_slide(self, _value: str = "") -> None:
+        try:
+            volume = max(0.0, min(1.0, float(self.var_chief_volume.get())))
+        except (tk.TclError, TypeError, ValueError):
+            volume = 0.8
+        if hasattr(self, "var_chief_volume_lbl"):
+            self.var_chief_volume_lbl.set(f"{volume:.0%}")
+        if self._chief_player is not None:
+            self._chief_player.set_volume(volume)
+
+    def _test_chief_sound(self) -> None:
+        """Play one of the chief's lines on the chosen device, jet or no jet."""
+        self._read_crew_chief_form()
+        if not audio_out.supported():
+            messagebox.showinfo(
+                "Crew chief",
+                "Sound playback needs the voice control packages.\n\n"
+                "Run Setup-Pilot (or: py -3 -m pip install -r requirements-voice.txt), "
+                "then restart the app.",
+            )
+            return
+        try:
+            chief = self._ensure_crew_chief()
+            chief.apply_config(self.config_data)
+            played = chief.test_sound()
+        except Exception as exc:  # noqa: BLE001
+            messagebox.showerror("Crew chief", f"Could not play the test sound:\n{exc}")
+            return
+        if not played:
+            self._set_chief_status("Test sound: the clip is missing from atc\\crew_chief\\sounds.")
+            return
+
+        def report() -> None:
+            player = self._chief_player
+            error = str(getattr(player, "last_error", "") or "")
+            note = chief.device_note
+            device = self.var_chief_device.get().strip() or audio_out.DEFAULT_DEVICE_NAME
+            self._set_chief_status(
+                "; ".join(x for x in (error, note) if x) or f"Test sound played on {device}."
+            )
+
+        self.after(1200, report)
+
+    def _toggle_chief_values(self) -> None:
+        """Show / hide the live cockpit readout on the Fly crew chief strip."""
+        self._chief_values_open = not bool(getattr(self, "_chief_values_open", False))
+        self._refresh_crew_chief_strip()
+
+    def _toggle_chief_recording(self) -> None:
+        """Record the cockpit feed to a file, for tuning the script to a real jet."""
+        link = self._cockpit_link
+        if link is None:
+            return
+        if link.recording:
+            path = link.stop_recording()
+            self._voice_log(f"CREW CHIEF  cockpit recording saved: {path}")
+        else:
+            path = link.start_recording()
+            self._voice_log(
+                f"CREW CHIEF  recording the cockpit feed to {path}"
+                if path
+                else "CREW CHIEF  could not start the cockpit recording"
+            )
+        self._refresh_crew_chief_strip()
+
+    def _chief_reset(self) -> None:
+        if self._crew_chief is not None:
+            self._crew_chief.reset("reset from Fly")
+        self._refresh_crew_chief_strip()
+
+    def _chief_skip(self) -> None:
+        if self._crew_chief is not None:
+            self._crew_chief.skip()
+        self._refresh_crew_chief_strip()
+
+    def _fly_top_slot_anchor(self) -> tk.Widget:
+        """
+        Widget the VOICE CUES / READ BACK panels pack in front of.
+
+        Normally the expected-response box. Once the crew chief has unplugged
+        (or has no jet to watch) his strip sits under the radio cues, so they
+        pack in front of that instead. During the launch he is on top.
+        """
+        frame = getattr(self, "fly_chief_frame", None)
+        if frame is not None and not getattr(self, "_chief_strip_on_top", False):
+            try:
+                if frame.winfo_manager():
+                    return frame
+            except tk.TclError:
+                pass
+        return self._fly_will_say_box
+
+    def _place_crew_chief_strip(self, on_top: bool) -> None:
+        """Pack the Fly crew chief strip above the radio cues (launch) or under them."""
+        frame = self.fly_chief_frame
+        if frame.winfo_manager() and getattr(self, "_chief_strip_on_top", None) == on_top:
+            return
+        before: tk.Widget = self._fly_will_say_box
+        if on_top:
+            for radio in (self.fly_readback_frame, self.fly_say_frame):
+                if radio.winfo_manager():
+                    before = radio
+                    break
+        if frame.winfo_manager():
+            frame.pack_forget()
+        self._chief_strip_on_top = on_top
+        frame.pack(fill=tk.X, padx=20, pady=(0, 8), before=before)
+        self.after_idle(self._fly_update_scrollregion)
+
+    def _schedule_crew_chief_poll(self) -> None:
+        """Keep the Fly crew chief strip in step with the jet (2 Hz)."""
+        try:
+            self._refresh_crew_chief_strip()
+        except Exception:  # noqa: BLE001
+            pass
+        self.after(500, self._schedule_crew_chief_poll)
+
+    def _refresh_crew_chief_strip(self) -> None:
+        if not hasattr(self, "fly_chief_frame"):
+            return
+        chief = self._crew_chief
+        frame = self.fly_chief_frame
+        if chief is None or not self.config_data.get("crew_chief_enabled"):
+            if frame.winfo_manager():
+                frame.pack_forget()
+                self.after_idle(self._fly_update_scrollregion)
+            return
+        status = chief.status()
+        state = str(status.get("state") or "")
+        # The launch is the chief's show; afterwards the radio cues lead again.
+        self._place_crew_chief_strip(on_top=state in ("ready", "no_power"))
+        self.fly_chief_state.set(str(status.get("state_text") or ""))
+        self.fly_chief_feed.set(self._crew_chief_error or str(status.get("feed") or ""))
+        feed_ok = state in ("ready", "done", "no_power") and not self._crew_chief_error
+        self._fly_chief_feed_lbl.configure(fg=C_GREEN if feed_ok else C_AMBER)
+
+        self.fly_chief_prompt.set(str(status.get("prompt") or ""))
+
+        waiting = [str(w) for w in status.get("waiting") or [] if w]
+        lines: list[str] = []
+        if waiting:
+            lines.append("Waiting for:  " + "   ·   ".join(waiting))
+        calls = status.get("calls") or []
+        if calls:
+            lines.append(
+                "    ".join(
+                    ("✓ " if call.get("done") else "○ ") + str(call.get("label") or "")
+                    for call in calls
+                )
+            )
+        if status.get("muted"):
+            lines.append("INTERCOM knob is all the way down — turn it up to hear the chief.")
+        for note in (status.get("device_note"), status.get("audio_error")):
+            if note:
+                lines.append(str(note))
+        ground = status.get("ground") or {}
+        note = str(ground.get("note") or "")
+        age = ground.get("age")
+        if note and isinstance(age, (int, float)) and age < 20:
+            lines.append(note)
+        self.fly_chief_waiting.set("\n".join(lines))
+
+        prompt = str(status.get("prompt") or "")
+        next_say = str(status.get("next_say") or "")
+        if next_say and next_say not in prompt:
+            self.fly_chief_next.set(f"You can say: “{next_say}”")
+        else:
+            self.fly_chief_next.set("")
+
+        last: list[str] = []
+        if status.get("said"):
+            last.append(f"Chief: {status['said']}")
+        if status.get("heard"):
+            last.append(f"You: “{status['heard']}”  ({status.get('heard_result') or ''})")
+        self.fly_chief_last.set("     ".join(last))
+
+        ready = state == "ready"
+        self._fly_chief_skip_btn.state(["!disabled"] if ready else ["disabled"])
+        self._fly_chief_reset_btn.state(
+            ["!disabled"] if state in ("ready", "done", "no_power") else ["disabled"]
+        )
+
+        link = self._cockpit_link
+        recording = bool(link is not None and link.recording)
+        self._fly_chief_record_btn.configure(text="Stop recording" if recording else "Record")
+        show_values = bool(getattr(self, "_chief_values_open", False))
+        self._fly_chief_values_btn.configure(text="Hide values" if show_values else "Values")
+        if show_values and link is not None:
+            self.fly_chief_values.set(self._crew_chief_values_text(link, chief))
+            if not self._fly_chief_values_lbl.winfo_manager():
+                self._fly_chief_values_lbl.pack(anchor="w", padx=16, pady=(0, 10))
+                self.after_idle(self._fly_update_scrollregion)
+        elif self._fly_chief_values_lbl.winfo_manager():
+            self._fly_chief_values_lbl.pack_forget()
+            self.after_idle(self._fly_update_scrollregion)
+
+    @staticmethod
+    def _crew_chief_values_text(link: Any, chief: Any) -> str:
+        """Every cockpit value the export sends, three to a row, for checking in the jet."""
+        values = link.snapshot()
+        if not values:
+            return "No values yet — get in an F-16C with the DCS export installed."
+        used = chief.script.used_args()
+        cells: list[str] = []
+        for number in sorted(values, key=lambda n: (n not in used, n)):
+            name = cockpit_link.ARG_LABELS.get(number, "")
+            mark = "•" if number in used else " "
+            cells.append(f"{mark}{number:>4} {name[:22]:<22} {values[number]:>6.2f}")
+        rows = ["   ".join(cells[i : i + 3]) for i in range(0, len(cells), 3)]
+        return "\n".join(rows) + "\n• = read by the crew chief script"
 
     def _selected_mic_index(self) -> int:
         label = self.var_voice_mic.get().strip()
@@ -8897,6 +9511,113 @@ class MissionPlanner(tk.Tk):
         self.fly_say_body = tk.Frame(self.fly_say_frame, bg="#0a0e14")
         self.fly_say_body.pack(fill=tk.X, padx=14, pady=(0, 10))
 
+        # Crew chief (F-16C intercom). Above the radio cues during the launch,
+        # under them otherwise; packed and filled by _refresh_crew_chief_strip.
+        chief_bg = "#0d1410"
+        self.fly_chief_state = tk.StringVar(value="")
+        self.fly_chief_feed = tk.StringVar(value="")
+        self.fly_chief_prompt = tk.StringVar(value="")
+        self.fly_chief_waiting = tk.StringVar(value="")
+        self.fly_chief_next = tk.StringVar(value="")
+        self.fly_chief_last = tk.StringVar(value="")
+        self.fly_chief_values = tk.StringVar(value="")
+        self._chief_values_open = False
+        self.fly_chief_frame = tk.Frame(
+            card, bg=chief_bg, highlightbackground=C_GREEN, highlightthickness=2
+        )
+        chief_head = tk.Frame(self.fly_chief_frame, bg=chief_bg)
+        chief_head.pack(fill=tk.X, padx=16, pady=(12, 2))
+        tk.Label(
+            chief_head,
+            text="CREW CHIEF  ·  INTERCOM",
+            bg=chief_bg,
+            fg=C_GREEN,
+            font=("Segoe UI Semibold", 12),
+        ).pack(side=tk.LEFT)
+        tk.Label(
+            chief_head,
+            textvariable=self.fly_chief_state,
+            bg=chief_bg,
+            fg=C_TEXT,
+            font=("Segoe UI", 10),
+        ).pack(side=tk.LEFT, padx=(14, 0))
+        self._fly_chief_reset_btn = ttk.Button(
+            chief_head, text="Reset", width=7, command=self._chief_reset
+        )
+        self._fly_chief_reset_btn.pack(side=tk.RIGHT)
+        self._fly_chief_skip_btn = ttk.Button(
+            chief_head, text="Skip", width=7, command=self._chief_skip
+        )
+        self._fly_chief_skip_btn.pack(side=tk.RIGHT, padx=(0, 6))
+        self._fly_chief_record_btn = ttk.Button(
+            chief_head, text="Record", width=14, command=self._toggle_chief_recording
+        )
+        self._fly_chief_record_btn.pack(side=tk.RIGHT, padx=(0, 6))
+        self._fly_chief_values_btn = ttk.Button(
+            chief_head, text="Values", width=11, command=self._toggle_chief_values
+        )
+        self._fly_chief_values_btn.pack(side=tk.RIGHT, padx=(0, 6))
+        self._fly_chief_feed_lbl = tk.Label(
+            self.fly_chief_frame,
+            textvariable=self.fly_chief_feed,
+            bg=chief_bg,
+            fg=C_MUTED,
+            font=("Segoe UI", 9),
+            anchor="w",
+            wraplength=920,
+            justify=tk.LEFT,
+        )
+        self._fly_chief_feed_lbl.pack(anchor="w", padx=16)
+        tk.Label(
+            self.fly_chief_frame,
+            textvariable=self.fly_chief_prompt,
+            bg=chief_bg,
+            fg=C_TEXT,
+            font=("Segoe UI Semibold", 13),
+            anchor="w",
+            wraplength=920,
+            justify=tk.LEFT,
+        ).pack(anchor="w", padx=16, pady=(6, 0))
+        tk.Label(
+            self.fly_chief_frame,
+            textvariable=self.fly_chief_waiting,
+            bg=chief_bg,
+            fg=C_AMBER,
+            font=("Segoe UI", 11),
+            anchor="w",
+            wraplength=920,
+            justify=tk.LEFT,
+        ).pack(anchor="w", padx=16, pady=(2, 0))
+        tk.Label(
+            self.fly_chief_frame,
+            textvariable=self.fly_chief_next,
+            bg=chief_bg,
+            fg=C_ACCENT,
+            font=("Segoe UI", 10),
+            anchor="w",
+            wraplength=920,
+            justify=tk.LEFT,
+        ).pack(anchor="w", padx=16, pady=(2, 0))
+        tk.Label(
+            self.fly_chief_frame,
+            textvariable=self.fly_chief_last,
+            bg=chief_bg,
+            fg=C_MUTED,
+            font=("Segoe UI", 9),
+            anchor="w",
+            wraplength=920,
+            justify=tk.LEFT,
+        ).pack(anchor="w", padx=16, pady=(4, 10))
+        self._fly_chief_values_lbl = tk.Label(
+            self.fly_chief_frame,
+            textvariable=self.fly_chief_values,
+            bg=chief_bg,
+            fg=C_LABEL,
+            font=("Consolas", 8),
+            anchor="w",
+            justify=tk.LEFT,
+        )
+
         # What ATC will transmit on the next Play / advance
         self._fly_will_say_box = tk.Frame(
             card, bg=C_CARD, highlightbackground=C_BORDER, highlightthickness=1
@@ -10258,7 +10979,7 @@ class MissionPlanner(tk.Tk):
         except tk.TclError:
             pass
         self.fly_readback_frame.pack(
-            fill=tk.X, padx=20, pady=(0, 8), before=self._fly_will_say_box
+            fill=tk.X, padx=20, pady=(0, 8), before=self._fly_top_slot_anchor()
         )
 
     def _refresh_voice_prompts(self) -> None:
@@ -10428,7 +11149,7 @@ class MissionPlanner(tk.Tk):
         except tk.TclError:
             pass
         self.fly_say_frame.pack(
-            fill=tk.X, padx=20, pady=(0, 8), before=self._fly_will_say_box
+            fill=tk.X, padx=20, pady=(0, 8), before=self._fly_top_slot_anchor()
         )
         self._refresh_readback_panel()
         self._sync_fly_eam_ui()
@@ -11868,6 +12589,43 @@ class MissionPlanner(tk.Tk):
                 ],
             ),
             (
+                "Crew chief (F-16C)",
+                [
+                    ("heading", "What it is"),
+                    ("body", "A crew chief on the jet's intercom for the F-16C launch: comms check, engine start, FLCS BIT, trim, flight controls, DBU, refuel door, brakes, then EPU and SEC once the INS alignment is finished, and cleared off. He watches your own cockpit and calls each movement when you actually make it."),
+                    ("body", "It is local to this PC. Nothing is sent over SRS, to the squadron Host or to the DCS server, and it works the same in single player and on a multiplayer server."),
+                    ("heading", "Set up (once)"),
+                    ("bullet", "• Setup → Controls → Crew chief: tick Enable crew chief."),
+                    ("bullet", "• Intercom PTT: Learn… any spare button, Capture… a key, or Use SRS Intercom PTT. It must not be your radio PTT — a button on both lists is treated as the intercom."),
+                    ("bullet", "• Sound device: pick your headset, then Test. Sir or Ma'am picks how he addresses you."),
+                    ("bullet", "• Install DCS export… then restart DCS. Check status shows whether the crew chief script is in place."),
+                    ("bullet", "• Save setup."),
+                    ("heading", "In the jet"),
+                    ("bullet", "• Fly shows a CREW CHIEF strip: the check you are on, what to say or do next, and what he is waiting for."),
+                    ("bullet", "• Hold the intercom PTT and talk. Wording is loose — the strip shows one way to say it."),
+                    ("bullet", "• “Chief, how do you hear me?” → “Clear forward and aft, ready for start two.” → “Cleared for BIT.” → “BIT passed, ready for trim check.” → “Disconnected, check no movement.” → “Connected.” → “Clear for big movements.” → “DBU, still clear.” → “Ready for refuel door check.” → “Left brake when you're ready.” → “Right brake when you're ready.” → “EPU off, you are clear to remove the EPU pin.” → “EPU checks good, cleared to check for flow.” → “Ready for SEC check.” → “SEC check good, back to PRI.” → “You're cleared off.”"),
+                    ("bullet", "• The EPU and SEC checks come last, after the INS alignment is finished. He does not watch the alignment — call for the EPU check when you are aligned."),
+                    ("bullet", "• If the jet is not ready for what you asked (say, EPU pin with oxygen not at 100%), he says standby, the strip names the switch, and he answers as soon as you set it."),
+                    ("bullet", "• Callouts follow the jet: nozzle, speed brakes, each trim and stick movement, the refuel door, brake movement in each channel."),
+                    ("bullet", "• Run the checks in your own order if you like — open any check by saying its first call. The start check is skipped on a hot start."),
+                    ("bullet", "• Any time: “Chief.” · “How are you doing, chief?” · “Say again.” · “Disregard.” · “Skip that.” · “Am I clear for run-up?”"),
+                    ("bullet", "• Ground crew, any time: “Place the chocks.” · “Pull the chocks.” · “Ground power on.” · “Ground power off.” · “Open the rearm and refuel menu.” · “Request repair.” He says yes once DCS has taken it. Needs “Chief works the DCS ground crew” and the bridge allowed at install. “Mute the DCS pilot voice” hides the in-game pilot line and its subtitle for that request."),
+                    ("bullet", "• Skip moves past whatever he is waiting for. Reset goes back to the comms check. Stream Deck: http://127.0.0.1:8765/crewchief/skip , /crewchief/reset and /crewchief/ground?cmd=chocks_on (also chocks_off, power_on, power_off, rearm, repair)."),
+                    ("bullet", "• The jet's INTERCOM knob sets his volume, on top of the Setup slider. Knob at zero is silence."),
+                    ("heading", "Battery off"),
+                    ("bullet", "• The intercom needs the jet's battery. With MAIN PWR at OFF he cannot hear you and says nothing in your headset; the strip reads “Intercom dead — battery off”. Ask again once the battery is on."),
+                    ("bullet", "• He can shout “battery on, sir!” up from the ramp instead, heard as a muffled voice outside the jet. The sound pack has no such line: record one and save it as atc\\crew_chief\\sounds\\Outside\\BatteryOnSir (and BatteryOnMaam), mp3, ogg or wav. Without it he stays silent."),
+                    ("bullet", "• Chocks, ground power, rearm and repair still reach him with the battery off. He answers those from outside the jet."),
+                    ("heading", "If he does not answer"),
+                    ("bullet", "• “No cockpit data” on the strip: run Install DCS export…, restart DCS, and be in an F-16C. Servers that turn ownship export off block it (SRS needs the same setting)."),
+                    ("bullet", "• A ground crew request does nothing and the strip says why: the link is off, the hook is not installed, DCS was not restarted, or DCS blocked the bridge. Check status on Setup shows the link. The chief stays quiet until DCS has taken the request."),
+                    ("bullet", "• Values on the strip lists every cockpit value DCS is sending — move a switch and watch it change. Record saves the feed to a file for tuning the checks."),
+                    ("bullet", "• He only answers the intercom PTT. The radio PTT still goes to ATC."),
+                    ("bullet", "• After “cleared off” he has unplugged. A new comms check, Reset, or shutting the jet down starts again."),
+                    ("muted", "The checks live in atc\\crew_chief\\f16c.json: phrases, the cockpit conditions, and the clips. Crew chief voice from the Virtual F-16 Crew Chief VoiceAttack pack."),
+                ],
+            ),
+            (
                 "Airbases",
                 [
                     ("heading", "Library, not a Nellis-only form"),
@@ -13165,6 +13923,7 @@ class MissionPlanner(tk.Tk):
 
         # Voice after Fly controls so keys/HOTAS stay at the top of the tab.
         self._build_setup_voice(panel)
+        self._build_setup_crew_chief(panel)
 
         # --- Frequency gate ---
         fg = tk.Frame(panel, bg=C_PANEL, highlightbackground=C_BORDER, highlightthickness=1)
@@ -13202,7 +13961,7 @@ class MissionPlanner(tk.Tk):
         fg_btns.pack(fill=tk.X, pady=(8, 0))
         ttk.Button(
             fg_btns,
-            text="Install DCS radio export…",
+            text="Install DCS export…",
             command=self._install_dcs_radio_export,
         ).pack(side=tk.LEFT)
         ttk.Button(
@@ -13620,6 +14379,191 @@ class MissionPlanner(tk.Tk):
             wraplength=880,
             justify="left",
         ).pack(anchor="w", pady=(2, 0))
+
+    def _build_setup_crew_chief(self, panel: tk.Frame) -> None:
+        """Setup → Controls: the F-16C crew chief on the intercom."""
+        self.var_chief_enabled = tk.BooleanVar(value=False)
+        self.var_chief_address = tk.StringVar(value="sir")
+        self.var_chief_ptt = tk.StringVar(value="(none)")
+        self.var_chief_ptt_key = tk.StringVar(value="(none)")
+        self.var_chief_device = tk.StringVar(value=audio_out.DEFAULT_DEVICE_NAME)
+        self.var_chief_volume = tk.DoubleVar(value=0.8)
+        self.var_chief_volume_lbl = tk.StringVar(value="80%")
+        self.var_chief_status = tk.StringVar(value="Crew chief off")
+        self.var_chief_ground_crew = tk.BooleanVar(value=True)
+        self.var_chief_mute_dcs_voice = tk.BooleanVar(value=True)
+        self.var_chief_ground = tk.StringVar(value="")
+        self._chief_devices = audio_out.list_output_devices()
+
+        box = tk.Frame(panel, bg=C_PANEL, highlightbackground=C_BORDER, highlightthickness=1)
+        box.pack(fill=tk.X, padx=14, pady=(0, 8))
+        inner = tk.Frame(box, bg=C_PANEL)
+        inner.pack(fill=tk.X, padx=12, pady=10)
+
+        ttk.Label(inner, text="Crew chief (F-16C intercom)", style="Header.TLabel").pack(anchor="w")
+        tk.Label(
+            inner,
+            text=(
+                "A crew chief for the F-16C launch: comms check, start, BIT, trim, flight "
+                "controls, DBU, refuel door, brakes, then EPU and SEC once the INS alignment "
+                "is finished. He watches your own cockpit and "
+                "calls each movement as you make it. You talk to him on a separate intercom "
+                "push-to-talk. All of it stays on this PC — nothing goes over SRS, to the "
+                "Host or to the DCS server. Needs the DCS export installed. See Help."
+            ),
+            bg=C_PANEL,
+            fg=C_MUTED,
+            font=("Segoe UI", 8),
+            wraplength=880,
+            justify="left",
+        ).pack(anchor="w", pady=(2, 8))
+
+        row1 = tk.Frame(inner, bg=C_PANEL)
+        row1.pack(fill=tk.X, pady=3)
+        ttk.Checkbutton(
+            row1, text="Enable crew chief", variable=self.var_chief_enabled
+        ).pack(side=tk.LEFT)
+        tk.Label(row1, text="He calls you", bg=C_PANEL, fg=C_LABEL).pack(side=tk.LEFT, padx=(20, 6))
+        ttk.Radiobutton(row1, text="Sir", value="sir", variable=self.var_chief_address).pack(side=tk.LEFT)
+        ttk.Radiobutton(row1, text="Ma'am", value="maam", variable=self.var_chief_address).pack(
+            side=tk.LEFT, padx=(8, 0)
+        )
+
+        row2 = tk.Frame(inner, bg=C_PANEL)
+        row2.pack(fill=tk.X, pady=3)
+        tk.Label(row2, text="Intercom PTT", bg=C_PANEL, fg=C_LABEL, width=16, anchor="w").pack(side=tk.LEFT)
+        tk.Label(
+            row2,
+            textvariable=self.var_chief_ptt,
+            bg=C_CARD,
+            fg=C_TEXT,
+            font=("Consolas", 9),
+            width=46,
+            anchor="w",
+            padx=6,
+        ).pack(side=tk.LEFT, padx=(8, 6), ipady=3)
+        ttk.Button(row2, text="Learn…", command=self._learn_chief_ptt).pack(side=tk.LEFT)
+        ttk.Button(row2, text="Use SRS Intercom PTT", command=self._use_srs_intercom_ptt).pack(
+            side=tk.LEFT, padx=4
+        )
+        ttk.Button(row2, text="Clear", command=self._clear_chief_ptt).pack(side=tk.LEFT)
+
+        row3 = tk.Frame(inner, bg=C_PANEL)
+        row3.pack(fill=tk.X, pady=3)
+        tk.Label(row3, text="or PTT key", bg=C_PANEL, fg=C_LABEL, width=16, anchor="w").pack(side=tk.LEFT)
+        tk.Label(
+            row3,
+            textvariable=self.var_chief_ptt_key,
+            bg=C_CARD,
+            fg=C_TEXT,
+            font=("Consolas", 9),
+            width=46,
+            anchor="w",
+            padx=6,
+        ).pack(side=tk.LEFT, padx=(8, 6), ipady=3)
+        ttk.Button(row3, text="Capture…", command=self._capture_chief_ptt_key).pack(side=tk.LEFT)
+        ttk.Button(row3, text="Clear", command=self._clear_chief_ptt_key).pack(side=tk.LEFT, padx=4)
+
+        row4 = tk.Frame(inner, bg=C_PANEL)
+        row4.pack(fill=tk.X, pady=3)
+        tk.Label(row4, text="Sound device", bg=C_PANEL, fg=C_LABEL, width=16, anchor="w").pack(side=tk.LEFT)
+        tk.Label(
+            row4,
+            textvariable=self.var_chief_device,
+            bg=C_CARD,
+            fg=C_TEXT,
+            font=("Consolas", 9),
+            width=46,
+            anchor="w",
+            padx=6,
+        ).pack(side=tk.LEFT, padx=(8, 6), ipady=3)
+        ttk.Button(row4, text="Choose…", command=self._choose_chief_device).pack(side=tk.LEFT)
+        ttk.Button(row4, text="Test", command=self._test_chief_sound).pack(side=tk.LEFT, padx=4)
+
+        row5 = tk.Frame(inner, bg=C_PANEL)
+        row5.pack(fill=tk.X, pady=3)
+        tk.Label(row5, text="Volume", bg=C_PANEL, fg=C_LABEL, width=16, anchor="w").pack(side=tk.LEFT)
+        ttk.Scale(
+            row5,
+            from_=0.0,
+            to=1.0,
+            variable=self.var_chief_volume,
+            orient=tk.HORIZONTAL,
+            length=240,
+            command=self._on_chief_volume_slide,
+        ).pack(side=tk.LEFT, padx=(8, 6))
+        tk.Label(
+            row5,
+            textvariable=self.var_chief_volume_lbl,
+            bg=C_PANEL,
+            fg=C_TEXT,
+            font=("Consolas", 9),
+            width=5,
+        ).pack(side=tk.LEFT)
+        tk.Label(
+            row5,
+            text="The jet's INTERCOM knob turns him up and down as well.",
+            bg=C_PANEL,
+            fg=C_MUTED,
+            font=("Segoe UI", 8),
+        ).pack(side=tk.LEFT, padx=8)
+
+        row_ground = tk.Frame(inner, bg=C_PANEL)
+        row_ground.pack(fill=tk.X, pady=(6, 2))
+        ttk.Checkbutton(
+            row_ground,
+            text="Chief works the DCS ground crew",
+            variable=self.var_chief_ground_crew,
+        ).pack(side=tk.LEFT)
+        ttk.Checkbutton(
+            row_ground,
+            text="Mute the DCS pilot voice",
+            variable=self.var_chief_mute_dcs_voice,
+        ).pack(side=tk.LEFT, padx=(16, 0))
+        tk.Label(
+            inner,
+            text=(
+                "Ask him for the wheel chocks, ground power, the Rearm & Refuel window "
+                "or a repair. He passes it to DCS's own ground crew on this PC. "
+                "With the battery off he still hears those from the ramp. "
+                "Mute the DCS pilot voice hides the in-game pilot line for that request, "
+                "the way VAICOM can; the ground crew reply still plays. "
+                "Multiplayer uses the same radio menu file VAICOM does; Install DCS export… asks before adding that block."
+            ),
+            bg=C_PANEL,
+            fg=C_MUTED,
+            font=("Segoe UI", 8),
+            wraplength=880,
+            justify="left",
+        ).pack(anchor="w", pady=(0, 2))
+        tk.Label(
+            inner,
+            textvariable=self.var_chief_ground,
+            bg=C_PANEL,
+            fg=C_MUTED,
+            font=("Segoe UI", 8),
+            wraplength=880,
+            justify="left",
+        ).pack(anchor="w")
+
+        row6 = tk.Frame(inner, bg=C_PANEL)
+        row6.pack(fill=tk.X, pady=(8, 2))
+        ttk.Button(row6, text="Apply crew chief", command=self._apply_voice).pack(side=tk.LEFT)
+        ttk.Button(
+            row6, text="Install DCS export…", command=self._install_dcs_radio_export
+        ).pack(side=tk.LEFT, padx=(6, 0))
+        ttk.Button(row6, text="Check status", command=self._status_dcs_radio_export).pack(
+            side=tk.LEFT, padx=(6, 0)
+        )
+        tk.Label(
+            inner,
+            textvariable=self.var_chief_status,
+            bg=C_PANEL,
+            fg=C_MUTED,
+            font=("Segoe UI", 8),
+            wraplength=880,
+            justify="left",
+        ).pack(anchor="w")
 
     def _learn_voice_ptt(self) -> None:
         picked = self._pick_joystick_device(title="Learn voice PTT button", allow_any=True)
@@ -14486,6 +15430,38 @@ class MissionPlanner(tk.Tk):
             )
             ptt_key = hotkeys.normalize_hotkey(c.get("voice_ptt_key"))
             self.var_voice_ptt_key.set(ptt_key or "(none)")
+        if hasattr(self, "var_chief_enabled"):
+            self.var_chief_enabled.set(bool(c.get("crew_chief_enabled")))
+            address = str(c.get("crew_chief_address") or "sir").casefold().replace("'", "")
+            self.var_chief_address.set("maam" if address.startswith("ma") else "sir")
+            try:
+                volume = max(0.0, min(1.0, float(c.get("crew_chief_volume", 0.8))))
+            except (TypeError, ValueError):
+                volume = 0.8
+            self.var_chief_volume.set(volume)
+            self.var_chief_volume_lbl.set(f"{volume:.0%}")
+            device_name = str(c.get("crew_chief_output_device_name") or "").strip()
+            if not device_name:
+                saved_index = c.get("crew_chief_output_device", -1)
+                saved_index = int(saved_index) if isinstance(saved_index, int) else -1
+                for device in getattr(self, "_chief_devices", []):
+                    if int(device["index"]) == saved_index:
+                        device_name = str(device["name"])
+                        break
+            self.var_chief_device.set(device_name or audio_out.DEFAULT_DEVICE_NAME)
+            chief_ptt = [joystick.normalize_binding(b) for b in (c.get("crew_chief_ptt") or [])]
+            chief_ptt = [b for b in chief_ptt if b]
+            self.var_chief_ptt.set(
+                ", ".join(joystick.describe_binding(b) for b in chief_ptt) if chief_ptt else "(none)"
+            )
+            chief_key = hotkeys.normalize_hotkey(c.get("crew_chief_ptt_key"))
+            self.var_chief_ptt_key.set(chief_key or "(none)")
+            if hasattr(self, "var_chief_ground_crew"):
+                flag = c.get("crew_chief_ground_crew", True)
+                self.var_chief_ground_crew.set(True if flag is None else bool(flag))
+            if hasattr(self, "var_chief_mute_dcs_voice"):
+                flag = c.get("crew_chief_mute_dcs_voice", True)
+                self.var_chief_mute_dcs_voice.set(True if flag is None else bool(flag))
         self._refresh_tts_usage()
         self._update_fly_hotkey_hint()
 
@@ -14622,6 +15598,7 @@ class MissionPlanner(tk.Tk):
             )
             if hasattr(self, "var_voice_nlu"):
                 self.config_data["voice_nlu_enabled"] = bool(self.var_voice_nlu.get())
+        self._read_crew_chief_form()
         save_json(CONFIG_PATH, self.config_data)
         self._apply_hotkeys()
         self._apply_voice()
@@ -14838,7 +15815,8 @@ class MissionPlanner(tk.Tk):
             self.var_identity_match.set("choose a flight")
         else:
             self.var_identity_match.set("")
-        if atc_phrase.ownship_from_map_enabled(self.config_data):
+        # Map tester is the flight only when no Opus jet is selected.
+        if fid is None and atc_phrase.ownship_from_map_enabled(self.config_data):
             self.var_identity_match.set("map tester is the flight")
 
     def _opus_flight_summary_bits(self, row: dict[str, Any]) -> list[str]:
@@ -14859,7 +15837,9 @@ class MissionPlanner(tk.Tk):
         if self._atc_role() == "host":
             self.var_opus_flight.set("Host · routes client flights")
             return
-        if atc_phrase.ownship_from_map_enabled(self.config_data):
+        fid = atc_phrase.configured_opus_flight_id(self.config_data)
+        # Map tester places the jet. A chosen Opus flight still owns the chip.
+        if fid is None and atc_phrase.ownship_from_map_enabled(self.config_data):
             inj = atc_phrase.read_ownship_inject(config=self.config_data)
             if inj:
                 bits = ["MAP"]
@@ -14876,7 +15856,6 @@ class MissionPlanner(tk.Tk):
                 return
             self.var_opus_flight.set("MAP · wait for tester tick")
             return
-        fid = atc_phrase.configured_opus_flight_id(self.config_data)
         if fid is None:
             self.var_opus_flight.set("choose Opus flight…")
             return
@@ -14947,7 +15926,7 @@ class MissionPlanner(tk.Tk):
         hdr.pack(fill=tk.X, padx=12, pady=(12, 6))
         tk.Label(
             hdr,
-            text="Flights from Opus — list loads fast; route and crew load when you click a row. With “map is my jet” on, Fly uses the tester route instead.",
+            text="Flights from Opus — list loads fast; route and crew load when you click a row. With “map is my jet” on, the tester still moves the jet; a selected flight keeps its callsign and filed route.",
             bg=C_PANEL,
             fg=C_TEXT,
             font=("Segoe UI Semibold", 10),
@@ -15205,8 +16184,8 @@ class MissionPlanner(tk.Tk):
             self.config_data["opus_flight_label"] = " · ".join(
                 self._opus_flight_summary_bits(row)
             )
-            # Keep map FP when the tester is ownship — selecting Opus is for
-            # callsign/crew; turning map off here forced Delivery onto Opus route.
+            # Map tester still places the jet. The selected Opus flight keeps
+            # callsign, seat, filed route, and remarks.
             self._update_opus_flight_label(row)
             dlg.destroy()
             self._persist_identity(refresh_opus=True)

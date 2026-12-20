@@ -70,7 +70,7 @@ If the first-run window is gone: **Help → First-run setup…**
 
 - Do not pick **Host** on a flying PC.
 - Do not install or copy `atc\secrets\google-tts.json`.
-- Do not edit `Export.lua` by hand. Use Setup-Pilot or Setup → Controls → **Install DCS radio export…**
+- Do not edit `Export.lua` by hand. Use Setup-Pilot or Setup → Controls → **Install DCS export…**
 - Do not give anyone your `config.json` — it can hold tokens and local paths.
 
 ## Solo try-out (no squadron Host)

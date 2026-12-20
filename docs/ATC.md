@@ -123,10 +123,12 @@ that VHF switch is an SRS PTT. On-screen **Play** is never blocked. If radio
 state is unknown or stale, the gate **allows** and Fly shows `Radio tune
 unknown — gate open`. Fly lists every tuned radio and marks the keyed one `TX`.
 
-**In the jet:** Setup → Controls → **Install DCS radio export…** (or
-`Install-DCS-Radio-Export.cmd`). That copies the Lua script and patches
-`Export.lua` automatically — leave the SRS line alone. Writes
-`Saved Games\DCS\ATC-ExternalAudio\radios.json` for the gate to read.
+**In the jet:** Setup → Controls → **Install DCS export…** (or
+`Install-DCS-Radio-Export.cmd`). That copies the Lua scripts, the crew chief
+ground crew hook, and patches `Export.lua` automatically — leave the SRS line
+alone. Writes `Saved Games\DCS\ATC-ExternalAudio\radios.json` for the gate to
+read. The crew chief and the ground crew requests are local to the PC; see
+[`DCS.md`](DCS.md).
 
 **External AWACS (testing):** enable **External AWACS radio source** on Setup →
 Controls. Fly shows an EAM radio strip — mirror your SRS AWACS overlay freqs, or

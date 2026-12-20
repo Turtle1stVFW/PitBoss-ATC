@@ -1,5 +1,6 @@
 @echo off
-REM Idempotent DCS Export install for the ATC frequency gate.
+REM Idempotent DCS Export install for the ATC frequency gate, the crew chief
+REM cockpit feed, and the ground crew hook.
 REM Safe for Setup UI, first-run, or a Windows installer custom action:
 REM   Install-DCS-Radio-Export.cmd
 REM   Install-DCS-Radio-Export.cmd --status

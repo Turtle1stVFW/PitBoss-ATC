@@ -1,0 +1,846 @@
+{
+  "version": 1,
+  "unit": "F-16C_50",
+  "title": "F-16C launch",
+  "about": [
+    "The crew chief's launch sequence for the F-16C, read by atc/crew_chief.py.",
+    "",
+    "args        Friendly names for the cockpit arguments sent by dcs/ATC-CockpitExport.lua.",
+    "conditions  Named tests on those arguments. 'label' is what the Fly tab shows while the",
+    "            chief is waiting for it. 'all' / 'any' combine other conditions.",
+    "hear_as     Words Whisper tends to write for intercom jargon, mapped to the word meant.",
+    "pools       Groups of clips; one is picked at random. A pool may be split by engine state",
+    "            ('off' / 'running', the running takes are shouted over the engine) and by how",
+    "            the chief addresses the pilot ('sir' / 'maam').",
+    "intercom_needs  The condition the intercom needs to work at all (battery on). Until it",
+    "            holds the chief hears no launch call and says nothing in the headset.",
+    "            Ground crew requests are not intercom calls: he still hears those.",
+    "outside_pool  What he shouts up from the ramp when the pilot talks on a dead intercom.",
+    "            It plays muffled, as a voice outside the jet. The clips are optional: record",
+    "            sounds/Outside/BatteryOnSir and BatteryOnMaam (mp3, ogg or wav) to have him",
+    "            say it. With no clip he stays silent.",
+    "anytime     Things the pilot can say at any point in the launch.",
+    "            A beat with \"action\": \"ground\" passes a request on to DCS's own ground",
+    "            crew through dcs/ATC-GroundCrewHook.lua. 'command' is the request",
+    "            (chocks_on, chocks_off, power_on, power_off, rearm, repair). 'play' is",
+    "            what the chief says once DCS has taken it. 'outside_ok' lets him hear it",
+    "            with the battery off, and he then answers from outside the jet. These",
+    "            phrases must be heard word for word (no allowance for a misheard",
+    "            letter), so put Whisper's usual mistakes in hear_as. They also win over",
+    "            the checks, so every 'say' phrase needs a verb: a bare 'chocks in' would",
+    "            fire on 'chocks in place, fire guard, ready for start'. Short calls with",
+    "            no verb go in 'exact' (the whole utterance and nothing else).",
+    "steps       The checks, in order. EPU and SEC come last, once the INS alignment is",
+    "            finished. Each step is a list of beats handled one after another:",
+    "              say    phrases that trigger the beat. Each phrase is a run of key words;",
+    "                     up to two other words may sit between them.",
+    "              needs  conditions that must hold before the chief answers. If they do not,",
+    "                     he says standby and answers as soon as they do.",
+    "              when   a condition that triggers the beat by itself (no need to speak).",
+    "              hold   seconds 'when' must stay true first.",
+    "              calls  callouts made in any order, each as the pilot makes the movement.",
+    "                     'then_when' / 'then_play' add a second call (brake released).",
+    "              play   clips, '@pool' names and pauses in seconds, in order.",
+    "              hint   what the Fly tab shows while this beat is waiting. On a 'say' beat",
+    "                     it goes in front of the line to say.",
+    "            'skip_when' skips a whole step (engine already running on a hot start)."
+  ],
+  "credit": "Crew chief voice: Virtual F-16 Crew Chief VoiceAttack pack, used with permission.",
+  "whisper_prompt": "F-16 pilot on the intercom with the crew chief. Chief, how do you hear me? Ready for start two. Cleared for BIT. BIT passed, ready for trim check. Disconnected, check no movement. Connected. Clear for big movements. DBU, still clear. Ready for refuel door check. Left brake when you're ready. Right brake when you're ready. Channel one. Channel two. EPU off, you are clear to remove the EPU pin. EPU checks good, cleared to check for flow. Ready for SEC check. SEC check good, back to PRI. Chief, you're cleared off. Chief, place the chocks. Pull the chocks. Ground power on. Ground power off. Open the rearm and refuel menu. Request repair.",
+  "engine_running": "engine_turning",
+  "intercom_arg": "intercom",
+  "intercom_needs": "power_on",
+  "outside_pool": "@battery_on",
+  "reset_when": "cold_and_dark",
+
+  "args": {
+    "main_pwr": 510,
+    "intercom": 440,
+    "rpm": 95,
+    "nozzle": 94,
+    "epu": 528,
+    "epu_test": 579,
+    "epu_run": 526,
+    "oxygen": 727,
+    "eng_cont": 449,
+    "speedbrake": 363,
+    "bit_run": 570,
+    "trim_disc": 564,
+    "pitch_trim": 563,
+    "roll_trim": 561,
+    "yaw_trim": 565,
+    "stick_pitch": 736,
+    "stick_roll": 737,
+    "rudder": 780,
+    "mpo": 425,
+    "dbu": 566,
+    "air_refuel": 555,
+    "brake_chan": 356,
+    "brake_left": 781,
+    "brake_right": 782
+  },
+
+  "conditions": {
+    "power_on": {"arg": "main_pwr", "min": -0.1, "label": "MAIN PWR switch to BATT or MAIN PWR"},
+    "main_power": {"arg": "main_pwr", "min": 0.9, "label": "MAIN PWR switch to MAIN PWR"},
+    "cold_and_dark": {"all": [
+      {"arg": "main_pwr", "max": -0.9, "label": "MAIN PWR switch OFF"},
+      {"arg": "rpm", "max": 0.05, "label": "engine stopped"}
+    ]},
+    "engine_turning": {"arg": "rpm", "min": 0.25, "label": "engine running"},
+    "engine_at_idle": {"arg": "rpm", "min": 0.34, "label": "engine at idle"},
+    "throttle_idle": {"arg": "rpm", "min": 0.3, "max": 0.49, "label": "throttle back to IDLE"},
+    "epu_off": {"arg": "epu", "max": -0.9, "label": "EPU switch to OFF"},
+    "oxygen_100": {"arg": "oxygen", "min": 0.9, "label": "OXYGEN diluter lever to 100%"},
+    "epu_test_running": {"all": [
+      {"arg": "epu", "min": -0.1, "max": 0.1, "label": "EPU switch to NORM"},
+      {"arg": "rpm", "min": 0.55, "max": 0.78, "label": "engine at 80%"},
+      {"arg": "epu_test", "min": 0.9, "label": "EPU/GEN TEST switch held"},
+      {"arg": "epu_run", "min": 0.9, "label": "EPU run light on"}
+    ]},
+    "sec_nozzle_closed": {"all": [
+      {"arg": "eng_cont", "min": 0.9, "label": "ENG CONT switch to SEC"},
+      {"arg": "nozzle", "max": 0.09, "label": "nozzle closed"}
+    ]},
+    "pri_nozzle_open": {"all": [
+      {"arg": "eng_cont", "max": 0.1, "label": "ENG CONT switch to PRI"},
+      {"arg": "nozzle", "min": 0.2, "label": "nozzle open"}
+    ]},
+    "speedbrake_open": {"arg": "speedbrake", "min": 0.9, "label": "speed brakes open"},
+    "speedbrake_closed": {"arg": "speedbrake", "max": -0.8, "label": "speed brakes closed"},
+    "bit_running": {"arg": "bit_run", "min": 0.5, "label": "FLCS BIT running"},
+    "bit_finished": {"arg": "bit_run", "max": 0.1, "label": "FLCS BIT finished"},
+    "trim_disconnected": {"arg": "trim_disc", "max": 0.1, "label": "TRIM/AP DISC switch to DISC"},
+    "trim_connected": {"arg": "trim_disc", "min": 0.9, "label": "TRIM/AP DISC switch to NORM"},
+    "trim_nose_up": {"arg": "pitch_trim", "min": 0.15},
+    "trim_nose_down": {"arg": "pitch_trim", "max": -0.15},
+    "trim_roll_left": {"arg": "roll_trim", "min": 0.15},
+    "trim_roll_right": {"arg": "roll_trim", "max": -0.15},
+    "trim_yaw_left": {"arg": "yaw_trim", "max": -0.3},
+    "trim_yaw_right": {"arg": "yaw_trim", "min": 0.3},
+    "stick_aft": {"arg": "stick_pitch", "min": 0.8},
+    "stick_forward": {"arg": "stick_pitch", "max": -0.8},
+    "stick_left": {"arg": "stick_roll", "max": -0.8},
+    "stick_right": {"arg": "stick_roll", "min": 0.8},
+    "rudder_left": {"arg": "rudder", "max": -0.2},
+    "rudder_right": {"arg": "rudder", "min": 0.2},
+    "mpo_held": {"arg": "mpo", "min": 0.8},
+    "dbu_on": {"arg": "dbu", "min": 0.7, "label": "DIGITAL BACKUP switch to BACKUP"},
+    "dbu_off": {"arg": "dbu", "max": 0.1, "label": "DIGITAL BACKUP switch to OFF"},
+    "door_open": {"arg": "air_refuel", "min": 0.8, "label": "AIR REFUEL switch to OPEN"},
+    "door_closed": {"arg": "air_refuel", "max": 0.25, "label": "AIR REFUEL switch to CLOSE"},
+    "left_brake_chan1": {"all": [
+      {"arg": "brake_chan", "min": 0.9, "label": "BRAKES switch to CHAN 1"},
+      {"arg": "brake_left", "min": 0.3, "label": "left brake pressed"}
+    ]},
+    "left_brake_chan2": {"all": [
+      {"arg": "brake_chan", "max": 0.1, "label": "BRAKES switch to CHAN 2"},
+      {"arg": "brake_left", "min": 0.3, "label": "left brake pressed"}
+    ]},
+    "left_brake_released": {"arg": "brake_left", "max": 0.05, "label": "left brake released"},
+    "right_brake_chan1": {"all": [
+      {"arg": "brake_chan", "min": 0.9, "label": "BRAKES switch to CHAN 1"},
+      {"arg": "brake_right", "min": 0.3, "label": "right brake pressed"}
+    ]},
+    "right_brake_chan2": {"all": [
+      {"arg": "brake_chan", "max": 0.1, "label": "BRAKES switch to CHAN 2"},
+      {"arg": "brake_right", "min": 0.3, "label": "right brake pressed"}
+    ]},
+    "right_brake_released": {"arg": "brake_right", "max": 0.05, "label": "right brake released"}
+  },
+
+  "hear_as": {
+    "chef": "chief",
+    "chiefs": "chief",
+    "cheif": "chief",
+    "cleared": "clear",
+    "clearing": "clear",
+    "seck": "sec",
+    "sek": "sec",
+    "sect": "sec",
+    "sack": "sec",
+    "sex": "sec",
+    "pry": "pri",
+    "prime": "pri",
+    "primary": "pri",
+    "break": "brake",
+    "breaks": "brake",
+    "brakes": "brake",
+    "write": "right",
+    "bid": "bit",
+    "bet": "bit",
+    "movements": "movement",
+    "refueling": "refuel",
+    "refuelling": "refuel",
+    "refueled": "refuel",
+    "checks": "check",
+    "runup": "run up",
+    "standby": "stand by",
+    "nevermind": "never mind",
+    "ok": "okay",
+    "won": "1",
+    "too": "2",
+    "doin": "doing",
+    "ya": "you",
+    "chock": "chocks",
+    "chalk": "chocks",
+    "chalks": "chocks",
+    "shocks": "chocks",
+    "chucks": "chocks",
+    "chokes": "chocks",
+    "choks": "chocks",
+    "chocs": "chocks",
+    "chox": "chocks",
+    "jocks": "chocks",
+    "repairs": "repair"
+  },
+
+  "pools": {
+    "standby": [
+      "Standby/1CopyStandby", "Standby/2CopyStandby", "Standby/3CopyStandby",
+      "Standby/4CopyStandby", "Standby/5CopyStandby"
+    ],
+    "battery_on": {"sir": ["Outside/BatteryOnSir"], "maam": ["Outside/BatteryOnMaam"]},
+    "loud_and_clear": {"sir": ["1LoudAndClearSir"], "maam": ["1LoudAndClearMaam"]},
+    "good_start": {"sir": ["3GoodStart"], "maam": ["3GoodStartMaam"]},
+    "run_up_epu": ["5EPURunUp", "RunUp/ClearForRunUp", "RunUp/ClearForRunUp3"],
+    "run_up": {
+      "sir": [
+        "RunUp/ClearForRunUp", "RunUp/ClearForRunUp2", "RunUp/ClearForRunUp3",
+        "RunUp/ClearForRunUp4", "RunUp/ClearForRunUp5"
+      ],
+      "maam": [
+        "RunUp/ClearForRunUp", "RunUp/ClearForRunUp2", "RunUp/ClearForRunUp3",
+        "RunUp/ClearForRunUp4", "RunUp/ClearForRunUp5FP"
+      ]
+    },
+    "sec_ready": ["7ReadySEC", "ClearForSEC1", "ClearForSEC2"],
+    "yes": {
+      "off": {
+        "sir": ["YesSir/YesSir1", "YesSir/YesSir2", "YesSir/YesSir3"],
+        "maam": ["YesMaam/YesMaam1", "YesMaam/YesMaam2", "YesMaam/YesMaam3"]
+      },
+      "running": {
+        "sir": ["YesSirStart2/YesSir1", "YesSirStart2/YesSir2", "YesSirStart2/YesSir3"],
+        "maam": ["YesMaamStart2/YesMaam1", "YesMaamStart2/YesMaam2", "YesMaamStart2/YesMaam3"]
+      }
+    },
+    "acknowledged": {
+      "off": {
+        "sir": [
+          "Acknowledged/YesSir1", "Acknowledged/YesSir2", "Acknowledged/YesSir3",
+          "Acknowledged/YesSir4"
+        ],
+        "maam": [
+          "AcknowledgedFP/YesMaamStandingBy1", "AcknowledgedFP/YesMaamStandingBy2",
+          "AcknowledgedFP/YesMaamStandingBy3", "AcknowledgedFP/YesMaamStandingBy4"
+        ]
+      },
+      "running": {
+        "sir": [
+          "AcknowedgedStart2/YesSir1", "AcknowedgedStart2/YesSir2",
+          "AcknowedgedStart2/YesSir3", "AcknowedgedStart2/YesSir4"
+        ],
+        "maam": [
+          "AcknowledgedStart2FP/YesMaamStandingBy1", "AcknowledgedStart2FP/YesMaamStandingBy2",
+          "AcknowledgedStart2FP/YesMaamStandingBy3", "AcknowledgedStart2FP/YesMaamStandingBy4",
+          "AcknowledgedStart2FP/YesMaamStandingBy5"
+        ]
+      }
+    },
+    "hows_chief": {
+      "off": {
+        "sir": [
+          "HowsChiefNoStart/AlrightHowYou1", "HowsChiefNoStart/AlrightHowYou2",
+          "HowsChiefNoStart/DoinGoodHowYou", "HowsChiefNoStart/GreatAirForceDay",
+          "HowsChiefNoStart/GreatDay", "HowsChiefNoStart/GreatDay2",
+          "HowsChiefNoStart/Hungry", "HowsChiefNoStart/LivinTheDream",
+          "HowsChiefNoStart/LivinTheDream2", "HowsChiefNoStart/LivinTheDream3",
+          "HowsChiefNoStart/OverG", "HowsChiefNoStart/OverG2"
+        ],
+        "maam": [
+          "HowsChiefNoStartFP/AirForceDayMaam", "HowsChiefNoStartFP/AnotherDayOnLineMaam",
+          "HowsChiefNoStartFP/LineNumberMaam", "HowsChiefNoStartFP/LivingTheDreamMaam1",
+          "HowsChiefNoStartFP/LongDayMaam", "HowsChiefNoStartFP/OverGMaam"
+        ]
+      },
+      "running": {
+        "sir": [
+          "HowsChiefStart2/AlrightHowAreYou", "HowsChiefStart2/DoingGoodHowYou2",
+          "HowsChiefStart2/DoinGoodHowYou", "HowsChiefStart2/Hungry",
+          "HowsChiefStart2/LivinTheDream", "HowsChiefStart2/LivinTheDream2",
+          "HowsChiefStart2/LongDay", "HowsChiefStart2/OverG", "HowsChiefStart2/Promotion"
+        ],
+        "maam": [
+          "HowsChiefStart2FP/AirForceDayMaam", "HowsChiefStart2FP/AlrightHowAreYouMaam",
+          "HowsChiefStart2FP/AnotherDayOnTheLineMaam", "HowsChiefStart2FP/DoingGoodHowYouMaam",
+          "HowsChiefStart2FP/LineNumberMaam", "HowsChiefStart2FP/LivingTheDream1",
+          "HowsChiefStart2FP/LivingTheDream2", "HowsChiefStart2FP/LongDayMaam",
+          "HowsChiefStart2FP/OverGMaam"
+        ]
+      }
+    },
+    "say_again": {
+      "off": {
+        "sir": [
+          "SayAgain/NoStart/SayAgainNoStart1", "SayAgain/NoStart/SayAgainNoStart2",
+          "SayAgain/NoStart/SayAgainNoStart3", "SayAgain/NoStart/SayAgainNoStart4"
+        ],
+        "maam": [
+          "SayAgainFP/NoStart/SayAgainNoStart1", "SayAgainFP/NoStart/SayAgainNoStart2",
+          "SayAgainFP/NoStart/SayAgainNoStart3", "SayAgainFP/NoStart/SayAgainNoStart4"
+        ]
+      },
+      "running": {
+        "sir": [
+          "SayAgain/Running/SayAgain1", "SayAgain/Running/SayAgain2",
+          "SayAgain/Running/SayAgain3", "SayAgain/Running/SayAgain4",
+          "SayAgain/Running/SayAgain5", "SayAgain/Running/SayAgain6"
+        ],
+        "maam": [
+          "SayAgainFP/Running/SayAgainRunning1", "SayAgainFP/Running/SayAgainRunning2",
+          "SayAgainFP/Running/SayAgainRunning3", "SayAgainFP/Running/SayAgainRunning4"
+        ]
+      }
+    },
+    "cleared_off": {
+      "sir": [
+        "ClearedOff/BringHerBackCode1", "ClearedOff/BringHerBackCode1b",
+        "ClearedOff/HaveASafeFlight", "ClearedOff/HaveASafeFlight2",
+        "ClearedOff/HaveASafeFlight3a", "ClearedOff/SeeYouOutFront"
+      ],
+      "maam": [
+        "ClearedOffFP/BringHerBackCode1Maam", "ClearedOffFP/BringHerBackCode1Maam2",
+        "ClearedOffFP/HaveASafeFlightMaam1", "ClearedOffFP/HaveASafeFlightMaam2",
+        "ClearedOffFP/HaveASafeFlightMaam3", "ClearedOffFP/HaveASafeFlightMaam4",
+        "ClearedOffFP/HaveASafeFlightMaam5"
+      ]
+    }
+  },
+
+  "test_clip": "@loud_and_clear",
+  "standby_pool": "@standby",
+  "say_again_pool": "@say_again",
+  "skip_ack": "4Copy",
+
+  "anytime": [
+    {
+      "id": "attention",
+      "title": "Hey chief",
+      "exact": ["hey chief", "chief", "okay chief", "alright chief", "hey there chief"],
+      "play": ["@yes"]
+    },
+    {
+      "id": "small_talk",
+      "title": "How are you doing",
+      "say": [
+        "how are you", "how you doing", "how are you doing", "how is it going",
+        "how s it going", "hows it going", "how you feeling", "how re you doing"
+      ],
+      "play": ["@hows_chief"]
+    },
+    {
+      "id": "loud_and_clear",
+      "title": "Loud and clear",
+      "say": ["loud and clear", "5 by 5", "5x5", "lima charlie", "got you loud"],
+      "play": []
+    },
+    {
+      "id": "channel",
+      "title": "Brake channel",
+      "say": ["channel 1", "channel 2"],
+      "play": []
+    },
+    {
+      "id": "disregard",
+      "title": "Disregard",
+      "say": ["disregard", "never mind", "stand by", "nothing chief"],
+      "action": "disregard",
+      "play": ["@acknowledged"]
+    },
+    {
+      "id": "say_again",
+      "title": "Say again",
+      "say": ["say again", "say that again", "repeat that", "come again", "say last"],
+      "action": "repeat"
+    },
+    {
+      "id": "skip",
+      "title": "Skip",
+      "say": ["skip that", "skip it", "skip this", "skip check", "move on chief"],
+      "action": "skip"
+    },
+    {
+      "id": "flight_controls_clear",
+      "title": "Flight controls clear?",
+      "say": ["flight controls clear", "controls clear"],
+      "play": ["FlightControlsClear"]
+    },
+    {
+      "id": "run_up",
+      "title": "Clear for run-up?",
+      "say": ["clear for run up", "clear to run up", "ready for run up"],
+      "needs": ["engine_at_idle"],
+      "play": ["@run_up"]
+    },
+    {
+      "id": "chocks_in",
+      "title": "Place the wheel chocks",
+      "say": [
+        "place chocks", "set chocks", "put chocks", "install chocks", "insert chocks",
+        "need chocks", "give chocks"
+      ],
+      "exact": [
+        "chocks in", "chief chocks in", "chocks in chief", "chocks in please",
+        "chocks on", "chief chocks on"
+      ],
+      "action": "ground",
+      "command": "chocks_on",
+      "outside_ok": true,
+      "play": ["@yes"]
+    },
+    {
+      "id": "chocks_out",
+      "title": "Remove the wheel chocks",
+      "say": ["remove chocks", "pull chocks", "take chocks", "lose chocks"],
+      "exact": [
+        "chocks out", "chief chocks out", "chocks out chief", "chocks out please",
+        "chocks away", "chocks off", "chief chocks off"
+      ],
+      "action": "ground",
+      "command": "chocks_off",
+      "outside_ok": true,
+      "play": ["@yes"]
+    },
+    {
+      "id": "ground_power_on",
+      "title": "Ground power on",
+      "say": [
+        "connect ground power", "connect external power", "connect power cart",
+        "apply ground power", "apply external power", "hook up ground power",
+        "plug in ground power", "need ground power", "need external power",
+        "give ground power", "turn on ground power", "turn ground power on"
+      ],
+      "exact": [
+        "ground power on", "chief ground power on", "ground power on chief",
+        "ground power on please", "external power on", "chief external power on",
+        "power cart on", "chief power cart on"
+      ],
+      "action": "ground",
+      "command": "power_on",
+      "outside_ok": true,
+      "play": ["@yes"]
+    },
+    {
+      "id": "ground_power_off",
+      "title": "Ground power off",
+      "say": [
+        "disconnect ground power", "disconnect external power", "disconnect power cart",
+        "remove ground power", "remove external power", "unplug ground power",
+        "pull ground power", "kill ground power", "turn off ground power",
+        "turn ground power off"
+      ],
+      "exact": [
+        "ground power off", "chief ground power off", "ground power off chief",
+        "ground power off please", "external power off", "chief external power off",
+        "power cart off", "chief power cart off"
+      ],
+      "action": "ground",
+      "command": "power_off",
+      "outside_ok": true,
+      "play": ["@yes"]
+    },
+    {
+      "id": "rearm",
+      "title": "Rearm & Refuel window",
+      "say": [
+        "rearm", "re arm", "rearming menu", "rearming window", "refuel menu",
+        "refuel window", "refueling menu", "refueling window", "need fuel", "need gas",
+        "fuel truck"
+      ],
+      "action": "ground",
+      "command": "rearm",
+      "outside_ok": true,
+      "play": ["@yes"]
+    },
+    {
+      "id": "repair",
+      "title": "Request repair",
+      "say": [
+        "request repair", "need repair", "repair jet", "repair aircraft", "repair airplane",
+        "fix jet", "fix aircraft"
+      ],
+      "action": "ground",
+      "command": "repair",
+      "outside_ok": true,
+      "play": ["@yes"]
+    }
+  ],
+
+  "steps": [
+    {
+      "id": "comms",
+      "title": "Comms check",
+      "beats": [
+        {
+          "id": "comms_check",
+          "say": [
+            "how do you hear me", "how you hear me", "how do you read", "how you read me",
+            "do you hear me", "comm check", "comms check", "radio check", "intercom check"
+          ],
+          "example": "Chief, how do you hear me?",
+          "play": ["@loud_and_clear"]
+        }
+      ]
+    },
+    {
+      "id": "start",
+      "title": "Engine start",
+      "skip_when": "engine_turning",
+      "beats": [
+        {
+          "id": "ready_for_start",
+          "say": [
+            "start 2", "start to", "ready for start", "clear for start",
+            "clear forward and aft", "fire guard"
+          ],
+          "example": "Clear forward and aft, ready for start two.",
+          "needs": ["main_power"],
+          "play": ["2ClearForStart2"]
+        },
+        {
+          "id": "good_start",
+          "when": "engine_at_idle",
+          "hold": 4.0,
+          "hint": "Start the engine. The chief calls the start once it settles at idle.",
+          "play": ["@good_start"]
+        }
+      ]
+    },
+    {
+      "id": "bit",
+      "title": "FLCS BIT",
+      "beats": [
+        {
+          "id": "clear_for_bit",
+          "say": [
+            "clear for bit", "ready for bit", "bit check", "ready bit", "clear bit",
+            "for the bit", "flcs bit", "running the bit", "run the bit"
+          ],
+          "example": "Cleared for BIT.",
+          "needs": ["engine_at_idle"],
+          "play": ["12ClearedForBit"]
+        },
+        {
+          "id": "bit_running",
+          "when": "bit_running",
+          "hold": 0.5,
+          "hint": "Run the FLCS BIT.",
+          "play": []
+        },
+        {
+          "id": "bit_finished",
+          "when": "bit_finished",
+          "hold": 1.0,
+          "hint": "Waiting for the FLCS BIT to finish.",
+          "play": []
+        }
+      ]
+    },
+    {
+      "id": "trim",
+      "title": "Trim check",
+      "beats": [
+        {
+          "id": "ready_for_trim",
+          "say": [
+            "ready for trim", "trim check", "bit passed", "ready trim", "clear for trim",
+            "bit pass", "bit is good", "bit good"
+          ],
+          "example": "BIT passed, ready for trim check.",
+          "needs": ["bit_finished"],
+          "play": ["13ReadyTrim"]
+        },
+        {
+          "id": "trim_disconnected",
+          "say": [
+            "disconnected", "no movement", "disconnect", "trim disconnect", "trim disc"
+          ],
+          "example": "Disconnected, check no movement.",
+          "needs": ["trim_disconnected"],
+          "play": ["14TrimNoMovement"]
+        },
+        {
+          "id": "trim_connected",
+          "say": ["connected", "reconnected", "trim connected", "back to norm"],
+          "example": "Connected.",
+          "when": "trim_connected",
+          "hold": 0.3,
+          "hint": "TRIM/AP DISC switch back to NORM.",
+          "play": []
+        },
+        {
+          "id": "trim_movements",
+          "hint": "Run the trim each way. The chief calls each movement he sees.",
+          "calls": [
+            {"id": "nose_up", "label": "Nose up", "when": "trim_nose_up", "play": ["Mvmts/NoseUp"]},
+            {"id": "nose_down", "label": "Nose down", "when": "trim_nose_down", "play": ["Mvmts/NoseDown"]},
+            {"id": "roll_left", "label": "Roll left", "when": "trim_roll_left", "play": ["Mvmts/RollLeft"]},
+            {"id": "roll_right", "label": "Roll right", "when": "trim_roll_right", "play": ["Mvmts/RollRight"]},
+            {"id": "yaw_left", "label": "Yaw left", "when": "trim_yaw_left", "play": ["Mvmts/YawLeft"]},
+            {"id": "yaw_right", "label": "Yaw right", "when": "trim_yaw_right", "play": ["Mvmts/YawRight"]}
+          ],
+          "play": []
+        }
+      ]
+    },
+    {
+      "id": "big_movements",
+      "title": "Flight controls",
+      "beats": [
+        {
+          "id": "clear_big_movements",
+          "say": ["big movement", "big moves", "flight control check", "control check"],
+          "example": "Clear for big movements.",
+          "play": ["16FlightControlsStillClear"]
+        },
+        {
+          "id": "big_movements",
+          "hint": "Stick and rudder to the stops, and the MPO switch. The chief calls each one.",
+          "calls": [
+            {"id": "nose_up", "label": "Nose up", "when": "stick_aft", "play": ["Mvmts/NoseUp"]},
+            {"id": "nose_down", "label": "Nose down", "when": "stick_forward", "play": ["Mvmts/NoseDown"]},
+            {"id": "kick", "label": "Kick (MPO)", "when": "mpo_held", "play": ["Mvmts/Kick"]},
+            {"id": "roll_left", "label": "Roll left", "when": "stick_left", "play": ["Mvmts/RollLeft"]},
+            {"id": "roll_right", "label": "Roll right", "when": "stick_right", "play": ["Mvmts/RollRight"]},
+            {"id": "yaw_left", "label": "Yaw left", "when": "rudder_left", "play": ["Mvmts/YawLeft"]},
+            {"id": "yaw_right", "label": "Yaw right", "when": "rudder_right", "play": ["Mvmts/YawRight"]}
+          ],
+          "play": []
+        }
+      ]
+    },
+    {
+      "id": "dbu",
+      "title": "DBU check",
+      "beats": [
+        {
+          "id": "dbu_still_clear",
+          "say": [
+            "dbu", "dee bee you", "still clear", "digital backup", "backup still clear",
+            "db you"
+          ],
+          "example": "DBU, still clear.",
+          "needs": ["dbu_on"],
+          "play": ["16FlightControlsStillClear"]
+        },
+        {
+          "id": "dbu_movements",
+          "hint": "In DIGITAL BACKUP: stick and rudder to the stops, and the MPO switch.",
+          "calls": [
+            {"id": "nose_up", "label": "Nose up", "when": "stick_aft", "play": ["Mvmts/NoseUp"]},
+            {"id": "nose_down", "label": "Nose down", "when": "stick_forward", "play": ["Mvmts/NoseDown"]},
+            {"id": "kick", "label": "Kick (MPO)", "when": "mpo_held", "play": ["Mvmts/Kick"]},
+            {"id": "roll_left", "label": "Roll left", "when": "stick_left", "play": ["Mvmts/RollLeft"]},
+            {"id": "roll_right", "label": "Roll right", "when": "stick_right", "play": ["Mvmts/RollRight"]},
+            {"id": "yaw_left", "label": "Yaw left", "when": "rudder_left", "play": ["Mvmts/YawLeft"]},
+            {"id": "yaw_right", "label": "Yaw right", "when": "rudder_right", "play": ["Mvmts/YawRight"]}
+          ],
+          "play": []
+        },
+        {
+          "id": "dbu_off",
+          "when": "dbu_off",
+          "hold": 0.3,
+          "hint": "DIGITAL BACKUP switch back to OFF.",
+          "play": []
+        }
+      ]
+    },
+    {
+      "id": "refuel_door",
+      "title": "Air refuel door",
+      "beats": [
+        {
+          "id": "ready_for_door",
+          "say": [
+            "refuel door", "aar door", "air refuel door", "door check", "refuel check",
+            "aerial refuel door", "check the door"
+          ],
+          "example": "Ready for refuel door check.",
+          "play": ["AARDoor"]
+        },
+        {
+          "id": "door_open",
+          "when": "door_open",
+          "hold": 1.5,
+          "hint": "AIR REFUEL switch to OPEN.",
+          "play": ["DoorOpen"]
+        },
+        {
+          "id": "door_closed",
+          "when": "door_closed",
+          "hold": 1.5,
+          "hint": "AIR REFUEL switch to CLOSE.",
+          "play": ["DoorClosed"]
+        }
+      ]
+    },
+    {
+      "id": "brakes",
+      "title": "Brake check",
+      "beats": [
+        {
+          "id": "ready_left_brake",
+          "say": [
+            "left brake", "brake on the left", "ready on left", "ready on the left",
+            "brake check"
+          ],
+          "example": "Left brake when you're ready.",
+          "play": ["@standby", 2.5, "18aReadyLeftBrake"]
+        },
+        {
+          "id": "left_brake",
+          "hint": "Press and release the left brake in CHAN 1, then in CHAN 2.",
+          "calls": [
+            {
+              "id": "left_chan1", "label": "Left brake, CHAN 1",
+              "when": "left_brake_chan1", "play": ["Mvmts/Movement"],
+              "then_when": "left_brake_released", "then_play": ["Mvmts/NoMvmt"]
+            },
+            {
+              "id": "left_chan2", "label": "Left brake, CHAN 2",
+              "when": "left_brake_chan2", "play": ["Mvmts/Movement"],
+              "then_when": "left_brake_released", "then_play": ["Mvmts/NoMvmt"]
+            }
+          ],
+          "play": []
+        },
+        {
+          "id": "ready_right_brake",
+          "say": [
+            "right brake", "brake on the right", "ready on right", "ready on the right"
+          ],
+          "example": "Right brake when you're ready.",
+          "play": ["@standby", 2.5, "19ReadyRightBrake"]
+        },
+        {
+          "id": "right_brake",
+          "hint": "Press and release the right brake in CHAN 2, then in CHAN 1.",
+          "calls": [
+            {
+              "id": "right_chan2", "label": "Right brake, CHAN 2",
+              "when": "right_brake_chan2", "play": ["Mvmts/Movement"],
+              "then_when": "right_brake_released", "then_play": ["Mvmts/NoMvmt"]
+            },
+            {
+              "id": "right_chan1", "label": "Right brake, CHAN 1",
+              "when": "right_brake_chan1", "play": ["Mvmts/Movement"],
+              "then_when": "right_brake_released", "then_play": ["Mvmts/NoMvmt"]
+            }
+          ],
+          "play": []
+        }
+      ]
+    },
+    {
+      "id": "epu",
+      "title": "EPU check",
+      "beats": [
+        {
+          "id": "epu_pin",
+          "say": [
+            "epu pin", "remove the pin", "pull the pin", "remove pin", "pull pin",
+            "epu off", "ee pee you pin", "ee pee you off"
+          ],
+          "example": "EPU off, you are clear to remove the EPU pin.",
+          "hint": "Once the INS alignment is finished.",
+          "needs": ["engine_at_idle", "epu_off", "oxygen_100"],
+          "play": ["@standby", 4.0, "@run_up_epu"]
+        },
+        {
+          "id": "epu_test",
+          "when": "epu_test_running",
+          "hold": 1.0,
+          "hint": "EPU switch NORM, run up to 80% and hold EPU/GEN TEST.",
+          "play": []
+        },
+        {
+          "id": "check_flow",
+          "say": [
+            "check for flow", "check flow", "epu check good", "ee pee you check good",
+            "for flow"
+          ],
+          "example": "EPU checks good, cleared to check for flow.",
+          "needs": ["throttle_idle"],
+          "play": ["@standby", 3.0, "6NoFlow"]
+        }
+      ]
+    },
+    {
+      "id": "sec",
+      "title": "SEC check",
+      "beats": [
+        {
+          "id": "ready_for_sec",
+          "say": [
+            "sec check", "ready for sec", "clear for sec", "set check", "second check",
+            "ready sec"
+          ],
+          "example": "Ready for SEC check.",
+          "needs": ["engine_at_idle"],
+          "play": ["@sec_ready"]
+        },
+        {
+          "id": "nozzle_closed",
+          "when": "sec_nozzle_closed",
+          "hold": 1.5,
+          "hint": "ENG CONT switch to SEC. The chief calls the nozzle closed.",
+          "play": ["8NozzleClosed"]
+        },
+        {
+          "id": "nozzle_open",
+          "say": [
+            "back to pri", "back in pri", "sec check good", "set check good",
+            "back to pre", "going pri"
+          ],
+          "example": "SEC check good, back to PRI.",
+          "when": "pri_nozzle_open",
+          "hold": 1.0,
+          "hint": "Run up, then ENG CONT switch back to PRI. The chief calls the nozzle open.",
+          "play": ["9NozzleOpen", 0.8, "SpeedBrakesClear"]
+        },
+        {
+          "id": "speedbrake_open",
+          "when": "speedbrake_open",
+          "hold": 0.5,
+          "hint": "Open the speed brakes.",
+          "play": ["10SpeedBreaksOpen"]
+        },
+        {
+          "id": "speedbrake_closed",
+          "when": "speedbrake_closed",
+          "hold": 0.5,
+          "hint": "Close the speed brakes.",
+          "play": ["11SpeedBreaksClosed"]
+        }
+      ]
+    },
+    {
+      "id": "cleared_off",
+      "title": "Cleared off",
+      "beats": [
+        {
+          "id": "cleared_off",
+          "say": [
+            "clear off", "you are clear off", "looks good up here", "clear to disconnect",
+            "clear of chief", "unplug"
+          ],
+          "example": "Everything looks good up here, you're cleared off.",
+          "finish": true,
+          "play": ["@cleared_off"]
+        }
+      ]
+    }
+  ]
+}
