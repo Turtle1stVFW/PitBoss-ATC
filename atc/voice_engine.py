@@ -58,6 +58,11 @@ MIN_UTTERANCE_S = 0.4
 MAX_UTTERANCE_S = 20.0
 DEFAULT_MIN_CONFIDENCE = 0.6
 
+# Which push-to-talk an utterance came from: the radio (ATC) or the jet's
+# intercom (crew chief). Intercom speech never reaches the ATC recogniser.
+ROUTE_ATC = "atc"
+ROUTE_INTERCOM = "intercom"
+
 
 def bundled_model_dir(model_size: str) -> Path | None:
     """Installer layout: atc/runtime/models/<size>/model.bin (real files, not hub links)."""
@@ -243,6 +248,12 @@ class VoiceController:
     `on_intent(match)` fires on a worker thread only for calls that pass the
     gate; `on_status(text)` and `on_transcript(evaluation)` are for UI feedback,
     the latter including transmissions that were deliberately ignored.
+
+    There are two push-to-talks. The radio PTT is the pilot talking to ATC and
+    goes through everything above. The intercom PTT is the pilot talking to the
+    crew chief: the words go to `on_intercom(text)` and nowhere else — no ATC
+    recogniser, no frequency gate, nothing sent to a Host. It shares the
+    microphone and the model, so either feature alone opens them.
     """
 
     def __init__(
@@ -252,13 +263,19 @@ class VoiceController:
         on_status: Callable[[str], None] | None = None,
         on_transcript: Callable[[voice_intent.Evaluation], None] | None = None,
         context: Callable[[], dict[str, Any]] | None = None,
+        on_intercom: Callable[[str], None] | None = None,
+        intercom_prompt: Callable[[], str] | None = None,
     ) -> None:
         self.on_intent = on_intent
         self.on_status = on_status or (lambda _t: None)
         self.on_transcript = on_transcript or (lambda _e: None)
         self.context = context or dict
+        self.on_intercom = on_intercom
+        self.intercom_prompt = intercom_prompt or (lambda: "")
 
         self.enabled = False
+        self.atc_enabled = False
+        self.intercom_enabled = False
         self.min_confidence = DEFAULT_MIN_CONFIDENCE
         self.require_address = True
         self._recorder: mic_capture.MicRecorder | None = None
@@ -267,7 +284,13 @@ class VoiceController:
         self._transcriber: Transcriber | None = None
         self._ptt_bindings: list[dict[str, Any]] = []
         self._ptt_key = ""
-        self._held = 0
+        self._intercom_bindings: list[dict[str, Any]] = []
+        self._intercom_key = ""
+        # Buttons down per route, and the route that owns the utterance being
+        # recorded. The microphone has one mark, so the first PTT pressed wins
+        # and a second one pressed over it is ignored until both are released.
+        self._held_by_route = {ROUTE_ATC: 0, ROUTE_INTERCOM: 0}
+        self._active_route: str | None = None
         self._lock = threading.Lock()
         self.last_error = ""
         self._config: dict[str, Any] = {}
@@ -278,7 +301,9 @@ class VoiceController:
         """(Re)configure and start listening. Returns warnings."""
         self.stop()
         warnings: list[str] = []
-        if not config.get("voice_enabled"):
+        atc_on = bool(config.get("voice_enabled"))
+        intercom_on = bool(config.get("crew_chief_enabled")) and self.on_intercom is not None
+        if not atc_on and not intercom_on:
             return warnings
         self._config = dict(config)
         if np is None:
@@ -300,10 +325,30 @@ class VoiceController:
         self._recorder = recorder
         self.on_status(f"Mic: {device_name}")
 
-        self._ptt_key = hotkeys.normalize_hotkey(config.get("voice_ptt_key"))
-        bindings, ptt_note = resolve_ptt(config, have_key=bool(self._ptt_key))
-        if ptt_note:
-            warnings.append(ptt_note)
+        # The intercom PTT is resolved first: a button or key that is on both
+        # lists belongs to the intercom only, so talking to the chief can never
+        # also be heard as a radio call.
+        intercom_bindings: list[dict[str, Any]] = []
+        intercom_key = ""
+        if intercom_on:
+            intercom_bindings = resolve_intercom_ptt(config)
+            intercom_key = hotkeys.normalize_hotkey(config.get("crew_chief_ptt_key"))
+
+        bindings: list[dict[str, Any]] = []
+        self._ptt_key = ""
+        if atc_on:
+            self._ptt_key = hotkeys.normalize_hotkey(config.get("voice_ptt_key"))
+            if self._ptt_key and self._ptt_key == intercom_key:
+                self._ptt_key = ""
+                warnings.append(
+                    "The radio PTT key is also the intercom PTT key — it is used for the intercom only."
+                )
+            bindings, ptt_note = resolve_ptt(config, have_key=bool(self._ptt_key))
+            if ptt_note:
+                warnings.append(ptt_note)
+            bindings = [
+                b for b in bindings if not any(same_button(b, i) for i in intercom_bindings)
+            ]
         self._ptt_bindings = bindings
         for i, binding in enumerate(bindings):
             warning = self._watcher.set_binding(
@@ -311,7 +356,18 @@ class VoiceController:
             )
             if warning:
                 warnings.append(f"PTT: {warning}")
-        if bindings:
+
+        self._intercom_bindings = intercom_bindings
+        for i, binding in enumerate(intercom_bindings):
+            warning = self._watcher.set_binding(
+                f"intercom{i}",
+                binding,
+                on_press=self._on_intercom_down,
+                on_release=self._on_intercom_up,
+            )
+            if warning:
+                warnings.append(f"Intercom PTT: {warning}")
+        if bindings or intercom_bindings:
             self._watcher.start()
 
         # A key works as well as a button — polled, so it gives a release edge
@@ -323,11 +379,26 @@ class VoiceController:
             if warning:
                 warnings.append(f"PTT key: {warning}")
                 self._ptt_key = ""
-            else:
-                self._keys.start()
+        self._intercom_key = intercom_key
+        if intercom_key:
+            warning = self._keys.set_binding(
+                "intercom",
+                intercom_key,
+                on_press=self._on_intercom_down,
+                on_release=self._on_intercom_up,
+            )
+            if warning:
+                warnings.append(f"Intercom PTT key: {warning}")
+                self._intercom_key = ""
+        if self._ptt_key or self._intercom_key:
+            self._keys.start()
 
-        if not bindings and not self._ptt_key:
+        if atc_on and not bindings and not self._ptt_key:
             warnings.append("No PTT bound — voice control will not trigger.")
+        if intercom_on and not intercom_bindings and not self._intercom_key:
+            warnings.append(
+                "No intercom PTT bound — set one on the Controls tab to talk to the crew chief."
+            )
 
         self._transcriber = Transcriber(
             model_size=str(config.get("voice_model") or DEFAULT_MODEL),
@@ -337,6 +408,8 @@ class VoiceController:
         threading.Thread(target=self._warm, name="atc-voice-warm", daemon=True).start()
 
         self.enabled = True
+        self.atc_enabled = atc_on
+        self.intercom_enabled = intercom_on
         return warnings
 
     def _warm(self) -> None:
@@ -369,6 +442,8 @@ class VoiceController:
 
     def stop(self) -> None:
         self.enabled = False
+        self.atc_enabled = False
+        self.intercom_enabled = False
         self._watcher.clear_bindings()
         self._watcher.stop()
         self._keys.clear_bindings()
@@ -379,7 +454,9 @@ class VoiceController:
         if self._transcriber:
             self._transcriber.unload()
             self._transcriber = None
-        self._held = 0
+        with self._lock:
+            self._held_by_route = {ROUTE_ATC: 0, ROUTE_INTERCOM: 0}
+            self._active_route = None
 
     @property
     def running(self) -> bool:
@@ -390,38 +467,100 @@ class VoiceController:
 
     @property
     def ptt_held(self) -> bool:
-        """True while the voice PTT is down (pilot still on the radio)."""
+        """True while the radio PTT is down (pilot still on the radio)."""
         with self._lock:
-            return self._held > 0
+            return self._held_by_route[ROUTE_ATC] > 0
+
+    @property
+    def intercom_held(self) -> bool:
+        """True while the intercom PTT is down (pilot talking to the crew chief)."""
+        with self._lock:
+            return self._held_by_route[ROUTE_INTERCOM] > 0
 
     # ---- PTT edges -------------------------------------------------------
 
     def _on_ptt_down(self) -> None:
-        with self._lock:
-            self._held += 1
-            first = self._held == 1
-        if first and self._recorder:
-            self._recorder.begin_utterance()
-            self.on_status("Listening…")
+        self._on_down(ROUTE_ATC)
 
     def _on_ptt_up(self) -> None:
+        self._on_up(ROUTE_ATC)
+
+    def _on_intercom_down(self) -> None:
+        self._on_down(ROUTE_INTERCOM)
+
+    def _on_intercom_up(self) -> None:
+        self._on_up(ROUTE_INTERCOM)
+
+    def _on_down(self, route: str) -> None:
         with self._lock:
-            self._held = max(0, self._held - 1)
-            last = self._held == 0
+            self._held_by_route[route] += 1
+            first = self._held_by_route[route] == 1 and self._active_route is None
+            if first:
+                self._active_route = route
+        if first and self._recorder:
+            self._recorder.begin_utterance()
+            self.on_status("Intercom…" if route == ROUTE_INTERCOM else "Listening…")
+
+    def _on_up(self, route: str) -> None:
+        with self._lock:
+            self._held_by_route[route] = max(0, self._held_by_route[route] - 1)
+            last = self._held_by_route[route] == 0 and self._active_route == route
+            if last:
+                self._active_route = None
         if not last or not self._recorder:
             return
         audio = self._recorder.end_utterance()
         threading.Thread(
-            target=self._process, args=(audio,), name="atc-voice-stt", daemon=True
+            target=self._process, args=(audio, route), name="atc-voice-stt", daemon=True
         ).start()
 
-    def _process(self, audio: np.ndarray) -> None:
+    def _process_intercom(self, audio: np.ndarray, seconds: float) -> None:
+        """The pilot spoke to the crew chief. Local only: transcribe and hand over."""
+        transcriber = self._transcriber
+        handler = self.on_intercom
+        if not transcriber or handler is None:
+            return
+        started = time.perf_counter()
+        try:
+            text = transcriber.transcribe(audio, prompt=self.intercom_prompt() or "")
+        except Exception as exc:  # noqa: BLE001
+            self.last_error = str(exc)
+            self.on_status(f"Transcribe failed: {exc}")
+            try:
+                import app_diag
+
+                app_diag.error(app_diag.CAT_VOICE, f"intercom transcribe failed: {exc}")
+            except Exception:
+                pass
+            return
+        elapsed = (time.perf_counter() - started) * 1000
+        if not text:
+            self.on_status(f"Intercom: heard nothing ({seconds:.1f}s)")
+        else:
+            self.on_status(f"Intercom {elapsed:.0f}ms · {text}")
+        try:
+            handler(text)
+        except Exception as exc:  # noqa: BLE001
+            self.last_error = str(exc)
+            try:
+                import app_diag
+
+                app_diag.error(app_diag.CAT_VOICE, f"crew chief failed: {exc}")
+            except Exception:
+                pass
+
+    def _process(self, audio: np.ndarray, route: str = ROUTE_ATC) -> None:
         seconds = audio.size / float(mic_capture.SAMPLE_RATE)
         if seconds < MIN_UTTERANCE_S:
             self.on_status("Listening (too short)")
             return
         if seconds > MAX_UTTERANCE_S:
             audio = audio[-int(MAX_UTTERANCE_S * mic_capture.SAMPLE_RATE):]
+
+        if route == ROUTE_INTERCOM:
+            # Never reaches the ATC recogniser, the frequency gate or a Host.
+            self._process_intercom(audio, seconds)
+            return
 
         transcriber = self._transcriber
         if not transcriber:
@@ -602,6 +741,69 @@ def resolve_ptt(
             + ", ".join(joystick.describe_binding(b) for b in discovered)
         )
     return [], "No SRS PTT binding found — set a button or a key on the Controls tab."
+
+
+def resolve_intercom_ptt(config: dict[str, Any]) -> list[dict[str, Any]]:
+    """
+    Buttons that key the intercom (config `crew_chief_ptt`).
+
+    Unlike the radio PTT there is no automatic fallback: the intercom is a
+    separate switch by definition, so it is only ever what the pilot chose.
+    """
+    raw = config.get("crew_chief_ptt")
+    bindings: list[dict[str, Any]] = []
+    if isinstance(raw, list):
+        for entry in raw:
+            binding = joystick.normalize_binding(entry)
+            if binding and not any(same_button(binding, b) for b in bindings):
+                bindings.append(binding)
+    return bindings
+
+
+def discover_srs_intercom_ptt() -> list[dict[str, Any]]:
+    """The button(s) SRS has bound to its own Intercom PTT, ready to store."""
+    found: list[dict[str, Any]] = []
+    for binding in joystick.discover_srs_ptt():
+        section = str(binding.get("source") or "").rsplit("·", 1)[-1].strip()
+        if section.casefold() != "intercom":
+            continue
+        normalized = joystick.normalize_binding(binding)
+        if normalized and not any(same_button(normalized, b) for b in found):
+            normalized["source"] = str(binding.get("source") or "")
+            found.append(normalized)
+    return found
+
+
+def same_button(a: dict[str, Any] | None, b: dict[str, Any] | None) -> bool:
+    """Do two bindings mean the same physical button?"""
+    if not a or not b:
+        return False
+    if joystick.is_mouse_binding(a) or joystick.is_mouse_binding(b):
+        return (
+            joystick.is_mouse_binding(a)
+            and joystick.is_mouse_binding(b)
+            and int(a["button"]) == int(b["button"])
+        )
+    if int(a["button"]) != int(b["button"]):
+        return False
+    # Same stick? Every identity both bindings carry has to agree.
+    compared: set[str] = set()
+    for key in ("hwid", "label", "device"):
+        left = str(a.get(key) or "").strip().casefold()
+        right = str(b.get(key) or "").strip().casefold()
+        if left and right:
+            if left != right:
+                return False
+            compared.add(key)
+    if "label" in compared:
+        return True  # labels are unique per connected device ("MFD 1" / "MFD 2")
+    id_a, id_b = a.get("id"), b.get("id")
+    ids_known = isinstance(id_a, int) and isinstance(id_b, int) and id_a >= 0 and id_b >= 0
+    if compared:
+        # Two identical sticks share a name and hardware id; only the winmm id
+        # tells them apart.
+        return id_a == id_b if ids_known else True
+    return ids_known and id_a == id_b
 
 
 # ---- intent execution ----------------------------------------------------

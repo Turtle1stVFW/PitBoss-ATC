@@ -168,7 +168,7 @@ def show(app: Any, *, force: bool = False) -> None:
     btns = tk.Frame(pad, bg=C_PANEL)
     btns.pack(fill=tk.X, pady=(4, 8))
     ttk.Button(btns, text="Test connection", command=do_test).pack(side=tk.LEFT)
-    ttk.Button(btns, text="Install DCS radio export…", command=do_export).pack(side=tk.LEFT, padx=(8, 0))
+    ttk.Button(btns, text="Install DCS export…", command=do_export).pack(side=tk.LEFT, padx=(8, 0))
     ttk.Button(btns, text="Install voice packages…", command=do_voice_pkgs).pack(side=tk.LEFT, padx=(8, 0))
 
     tk.Label(

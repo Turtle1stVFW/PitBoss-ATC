@@ -150,7 +150,7 @@ only. On-screen **Play** is never blocked. If radio state is unknown or stale,
 the gate **allows** and Fly shows `Radio tune unknown — gate open`. Fly lists
 every tuned radio and marks the keyed one `TX`.
 
-**In the jet:** Setup → Controls → **Install DCS radio export…** (or
+**In the jet:** Setup → Controls → **Install DCS export…** (or
 `Install-DCS-Radio-Export.cmd`). That copies the Lua script and patches
 `Export.lua` automatically — leave the SRS line alone. Writes
 `Saved Games\DCS\ATC-ExternalAudio\radios.json` for the gate to read.
@@ -592,6 +592,179 @@ to `check_voice_gate.py` and run `py -3 check_voice_gate.py` — it exercises th
 grammar with no mic and no model.
 
 Model weights (~150 MB for `base.en`) download once on first use and are cached.
+
+---
+
+## Crew chief (F-16C intercom)
+
+A crew chief for the F-16C launch, on the jet's intercom rather than a radio. He
+watches your own cockpit and calls what he sees: you ask for the SEC check, move
+the ENG CONT switch, and he calls the nozzle closed when the nozzle closes.
+
+It is local to your PC. Your voice goes from the mic to Whisper on this machine,
+cockpit state comes from your own DCS client, and his voice plays on a sound
+device you pick. Nothing goes over SRS, to the squadron Host or to the DCS
+server, so it works the same in single player and on a multiplayer server, and
+nobody else hears it.
+
+### Set up
+
+1. Setup → Controls → **Crew chief (F-16C intercom)** → tick **Enable crew chief**.
+2. **Intercom PTT** — **Learn…** a spare button, **Capture…** a key, or **Use SRS
+   Intercom PTT** to reuse the one SRS already has. It has to be a different
+   button from your radio PTT; a button on both lists is treated as the intercom.
+3. **Sound device** — **Choose…** your headset, then **Test**. **Sir** / **Ma'am**
+   sets how he addresses you.
+4. **Install DCS export…**, then restart DCS. See [`docs/DCS.md`](../docs/DCS.md).
+5. **Save setup**.
+
+Radio voice control does not have to be on. With only the crew chief enabled the
+mic opens for the intercom PTT alone.
+
+### The launch
+
+Fly shows a **CREW CHIEF** strip while he is plugged in: the check you are on,
+one way to say the next call, and what he is waiting for. Hold the intercom PTT
+to talk. Wording is as loose as on the radio.
+
+| Check | You say | You do, and he calls it |
+|-------|---------|--------------------------|
+| Comms | “Chief, how do you hear me?” | Battery on first — see below |
+| Engine start | “Clear forward and aft, ready for start two.” | Start the engine; he calls a good start once it sits at idle. Skipped on a hot start |
+| FLCS BIT | “Cleared for BIT.” | Run the BIT |
+| Trim | “BIT passed, ready for trim check.” | Needs the BIT finished |
+| | “Disconnected, check no movement.” | Needs TRIM/AP DISC at DISC |
+| | “Connected.” | Switch to NORM, then trim each way: he calls nose up/down, roll left/right, yaw left/right |
+| Flight controls | “Clear for big movements.” | Stick and rudder to the stops and the MPO switch; he calls each |
+| DBU | “DBU, still clear.” | Needs DIGITAL BACKUP on. Same movements, then switch off |
+| Refuel door | “Ready for refuel door check.” | AIR REFUEL to OPEN, then CLOSE |
+| Brakes | “Left brake when you're ready.” | Press and release in CHAN 1, then CHAN 2: he calls movement, then no movement |
+| | “Right brake when you're ready.” | Press and release in CHAN 2, then CHAN 1 |
+| EPU | “EPU off, you are clear to remove the EPU pin.” | Once the INS alignment is finished. Needs EPU switch OFF and oxygen at 100%. Then run the EPU test |
+| | “EPU checks good, cleared to check for flow.” | Needs the throttle back at idle |
+| SEC | “Ready for SEC check.” | ENG CONT to SEC: nozzle closed |
+| | “SEC check good, back to PRI.” | ENG CONT to PRI: nozzle open. Speed brakes open, then closed |
+| Cleared off | “Everything looks good, you're cleared off.” | He unplugs |
+
+The EPU and SEC checks come last, after the INS alignment is finished. He does not
+watch the alignment itself: call for the EPU check when you are aligned, and the
+strip reminds you.
+
+If the jet is not ready for what you asked, he says standby, the strip names the
+switch, and he gives the answer as soon as you set it. You do not have to ask again.
+
+The order is yours. Say the opening call of any check to go to it, including one
+you skipped or want to repeat.
+
+Any time: “Chief.” · “How are you doing, chief?” · “Say again.” · “Disregard.” ·
+“Skip that.” · “Am I clear for run-up?” · “Flight controls clear?”
+
+### Ground crew
+
+With **Chief works the DCS ground crew** ticked, he can pass a request to DCS's
+own ground crew. DCS still decides whether the crew can do it, and DCS's own
+reply still plays. The chief says yes only after DCS has taken the request. If
+DCS refuses, he stays quiet and the strip says why.
+
+**Mute the DCS pilot voice** is on by default. DCS would otherwise play its own
+pilot line for the request, on top of you and the chief. With it on, that line
+and its subtitle are hidden, the wait for the pilot line is cut short, and the
+ground crew reply still plays. Untick it to leave the DCS pilot line as it is.
+
+| You say | What DCS is asked |
+|---------|-------------------|
+| “Place the chocks.” · “Chocks in.” | Place the wheel chocks |
+| “Pull the chocks.” · “Chocks out.” | Remove the wheel chocks |
+| “Ground power on.” · “Connect ground power.” | Ground power on |
+| “Ground power off.” · “Disconnect ground power.” | Ground power off |
+| “Open the rearm and refuel menu.” · “I need to rearm.” | Open the Rearm & Refuel window |
+| “Request repair.” | Request repair |
+
+These calls have to be heard word for word, so a near miss does not move the
+chocks. They work at any point in the launch, including with the battery off and
+after he has unplugged. With the battery off he answers from outside the jet.
+
+**Install DCS export…** copies the hook into `Saved Games\DCS*\Scripts\Hooks\`
+and asks before it allows the hook to reach DCS's radio menu. On a multiplayer
+client that hook cannot reach the menu, so the same button also asks before it
+adds a marked block to DCS's radio menu file, the place VAICOM uses. Restart DCS
+afterwards. Setup shows whether the link answered. Details:
+[`docs/DCS.md`](../docs/DCS.md).
+
+Stream Deck can send the same requests:
+`http://127.0.0.1:8765/crewchief/ground?cmd=chocks_on` (`chocks_off`,
+`power_on`, `power_off`, `rearm`, `repair`).
+
+**Skip** on the strip moves past whatever he is waiting for — use it if a check
+will not trigger. **Reset** goes back to the comms check. Stream Deck:
+`http://127.0.0.1:8765/crewchief/skip`, `/crewchief/reset`, `/crewchief/status`.
+
+After “cleared off” he stays quiet on the launch until a new comms check or
+**Reset**. A ground crew request still reaches him. Shutting the jet down (MAIN
+PWR off, engine stopped) or getting into a new jet resets him.
+
+### Battery off
+
+The intercom needs the jet's battery. With MAIN PWR at OFF he cannot hear a
+launch call and says nothing in your headset; the strip reads **Intercom dead —
+battery off**. Nothing you said is kept for later, so make the comms check again
+once the switch is at BATT or MAIN PWR. Switching the battery off part-way through
+cuts him off the same way. Chocks, ground power, rearm and repair still reach
+him, and he answers those from the ramp.
+
+He can shout up from the ramp instead — “battery on, sir!” — heard as a voice
+outside the jet: muffled, quieter, and not on the INTERCOM knob. The pack has no
+such line, so it needs recording. Save it as `crew_chief/sounds/Outside/BatteryOnSir`
+and `BatteryOnMaam` (`.mp3`, `.ogg` or `.wav`, recorded plain; the outside sound is
+added on playback). With no file there he stays silent.
+
+### Volume
+
+His level is the Setup slider times the jet's INTERCOM knob. Knob all the way down
+is silence, and the strip says so.
+
+### If he does not answer
+
+- Strip says **Intercom dead — battery off**: MAIN PWR to BATT or MAIN PWR, then ask again. Chocks and the other ground crew calls still work.
+- A ground crew call does nothing: Setup shows the link. Install DCS export…, allow the bridge if asked, allow the radio menu block for multiplayer, restart DCS, and be in the jet in a mission.
+- Strip says **No cockpit data**: the export is not installed, DCS was not
+  restarted after installing it, or you are not in an F-16C. A server that turns
+  ownship export off blocks it too; SRS needs that same setting.
+- **Values** on the strip lists every cockpit value arriving. Move a switch and
+  watch it change. **Record** saves the feed for replay — see
+  [`docs/DCS.md`](../docs/DCS.md).
+- LAST HEARD on Fly shows `INTERCOM` lines with what Whisper heard and what he
+  made of it.
+- He only hears the intercom PTT. The radio PTT still goes to ATC, and what you
+  say on the intercom never reaches ATC.
+
+### Changing the checks
+
+Everything he does is in [`crew_chief/f16c.json`](crew_chief/f16c.json): the
+phrases for each call, the cockpit conditions and their thresholds, and which
+clip answers. `py -3 check_crew_chief.py` runs the whole launch against a
+simulated jet, with no DCS, mic or sound.
+
+The clips are in `crew_chief/sounds/`, with the words of each in
+`crew_chief/captions.json`. `tools\build_crew_chief_sounds.py` rebuilds that
+folder from the VoiceAttack pack and the mission file; it leaves your own
+recordings in `sounds/Outside/` alone.
+
+### Config keys (`config.json`)
+
+| Key | Meaning |
+|-----|---------|
+| `crew_chief_enabled` | Turn the crew chief on |
+| `crew_chief_ptt` | Intercom PTT buttons (same shape as `voice_ptt`) |
+| `crew_chief_ptt_key` | Intercom PTT key |
+| `crew_chief_output_device_name` | Sound device by name; empty is the Windows default |
+| `crew_chief_output_device` | Sound device index, used when the name is empty |
+| `crew_chief_volume` | 0.0–1.0 |
+| `crew_chief_address` | `sir` or `maam` |
+| `crew_chief_ground_crew` | Let the chief pass chocks, ground power, rearm and repair to DCS. On unless set to false |
+| `crew_chief_mute_dcs_voice` | Hide the DCS pilot radio line for those requests. On unless set to false |
+
+Crew chief voice from the Virtual F-16 Crew Chief VoiceAttack pack, used with permission.
 
 ---
 
