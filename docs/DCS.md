@@ -10,7 +10,8 @@ PitBoss talks to your own DCS client with three small Lua scripts:
 
 All three run inside your DCS client and talk only to PitBoss on the same PC.
 None of them sends anything to the DCS server, the mission, SRS or the squadron
-Host. Nothing in the DCS install folder is changed.
+Host. The Saved Games scripts leave the DCS install folder alone. Multiplayer
+ground crew also needs a marked block in the radio menu file, described below.
 
 Install is automated — you should not edit `Export.lua` by hand.
 
@@ -158,7 +159,8 @@ VAICOM sends the command. The path that carries it is that radio menu file.
 
 Install DCS export… asks before it adds a marked PitBoss block to the same file.
 The block listens on `127.0.0.1:8770`, accepts the same fixed words as the hook,
-and leaves VAICOM's own block alone. The file is backed up first as
+starts the radio menu update loop so the listener runs without VAICOM, and
+leaves VAICOM's own block alone. The file is backed up first as
 `RadioCommandDialogsPanel.lua.pitboss-backup`. `--remove-panel` takes only the
 PitBoss block out. If VAICOM later resets the radio menu file, run Install DCS
 export… again. A server that requires pure client scripts can refuse a modified

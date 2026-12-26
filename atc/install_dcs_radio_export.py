@@ -131,6 +131,85 @@ PANEL_NOTICE = (
 )
 
 
+def _registry_dcs_paths() -> list[Path]:
+    """Install folders recorded by the Eagle Dynamics installer or DCS itself."""
+    found: list[Path] = []
+    if sys.platform != "win32":
+        return found
+    try:
+        import winreg
+    except ImportError:
+        return found
+    names = ("DCS World OpenBeta", "DCS World", "DCS World OpenAlpha")
+    hives = (
+        (winreg.HKEY_CURRENT_USER, r"SOFTWARE\Eagle Dynamics\{name}"),
+        (winreg.HKEY_LOCAL_MACHINE, r"SOFTWARE\Eagle Dynamics\{name}"),
+        (winreg.HKEY_LOCAL_MACHINE, r"SOFTWARE\WOW6432Node\Eagle Dynamics\{name}"),
+    )
+    for name in names:
+        for hive, template in hives:
+            try:
+                key = winreg.OpenKey(hive, template.format(name=name))
+                path, _kind = winreg.QueryValueEx(key, "Path")
+            except OSError:
+                continue
+            found.append(Path(str(path)))
+    return found
+
+
+def _steam_dcs_paths() -> list[Path]:
+    """Steam library folders that contain DCS World."""
+    found: list[Path] = []
+    if sys.platform != "win32":
+        return found
+    try:
+        import winreg
+    except ImportError:
+        return found
+    steam = ""
+    for hive, sub in (
+        (winreg.HKEY_CURRENT_USER, r"SOFTWARE\Valve\Steam"),
+        (winreg.HKEY_LOCAL_MACHINE, r"SOFTWARE\WOW6432Node\Valve\Steam"),
+    ):
+        try:
+            key = winreg.OpenKey(hive, sub)
+            steam, _kind = winreg.QueryValueEx(key, "SteamPath" if hive == winreg.HKEY_CURRENT_USER else "InstallPath")
+            if steam:
+                break
+        except OSError:
+            continue
+    if not steam:
+        return found
+    libraries = [Path(str(steam))]
+    vdf = Path(str(steam)) / "steamapps" / "libraryfolders.vdf"
+    try:
+        text = vdf.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        text = ""
+    for line in text.splitlines():
+        stripped = line.strip()
+        if stripped.startswith('"path"'):
+            parts = stripped.split('"')
+            if len(parts) >= 4 and parts[3]:
+                libraries.append(Path(parts[3].replace("\\\\", "\\")))
+    for library in libraries:
+        found.append(library / "steamapps" / "common" / "DCSWorld")
+    return found
+
+
+def _default_dcs_paths() -> list[Path]:
+    """Common standalone install folders."""
+    found: list[Path] = []
+    for key in ("ProgramFiles", "ProgramFiles(x86)"):
+        base = os.environ.get(key)
+        if not base:
+            continue
+        root = Path(base) / "Eagle Dynamics"
+        found.append(root / "DCS World")
+        found.append(root / "DCS World OpenBeta")
+    return found
+
+
 def dcs_roots() -> list[Path]:
     """DCS install folders that contain the radio menu file."""
     roots: list[Path] = []
@@ -138,19 +217,9 @@ def dcs_roots() -> list[Path]:
         raw = os.environ.get(key)
         if raw:
             roots.append(Path(raw))
-    if sys.platform == "win32":
-        try:
-            import winreg
-        except ImportError:
-            winreg = None  # type: ignore[assignment]
-        if winreg is not None:
-            for name in ("DCS World OpenBeta", "DCS World", "DCS World OpenAlpha"):
-                try:
-                    key = winreg.OpenKey(winreg.HKEY_CURRENT_USER, rf"SOFTWARE\Eagle Dynamics\{name}")
-                    path, _kind = winreg.QueryValueEx(key, "Path")
-                except OSError:
-                    continue
-                roots.append(Path(str(path)))
+    roots.extend(_registry_dcs_paths())
+    roots.extend(_steam_dcs_paths())
+    roots.extend(_default_dcs_paths())
     out: list[Path] = []
     seen: set[str] = set()
     for root in roots:

@@ -10,7 +10,8 @@ PitBoss talks to your own DCS client with three small Lua scripts:
 
 All three run inside your DCS client and talk only to PitBoss on the same PC.
 None of them sends anything to the DCS server, the mission, SRS or the squadron
-Host. Nothing in the DCS install folder is changed.
+Host. The Saved Games scripts leave the DCS install folder alone. Multiplayer
+ground crew also needs the marked radio menu block.
 
 Install is automated — you should not edit `Export.lua` by hand.
 

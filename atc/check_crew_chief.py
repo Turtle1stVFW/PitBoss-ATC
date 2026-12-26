@@ -1086,6 +1086,27 @@ def check_installer(c: Checker) -> None:
             "removing the radio menu block puts the file back and leaves VAICOM in place",
             (removed_panel, panel.read_bytes()),
         )
+        stock = Path(tmp) / "DCS Stock"
+        stock_panel = stock.joinpath(*installer.PANEL_SUBPATH)
+        stock_panel.parent.mkdir(parents=True)
+        stock_panel.write_bytes(
+            b"local base = _G\r\n"
+            b"module('RadioCommandDialogsPanel')\r\n"
+        )
+        previous_root = os.environ.get("DCS_ROOT")
+        os.environ["DCS_ROOT"] = str(stock)
+        try:
+            found = installer.dcs_roots()
+        finally:
+            if previous_root is None:
+                os.environ.pop("DCS_ROOT", None)
+            else:
+                os.environ["DCS_ROOT"] = previous_root
+        c.ok(
+            any(path.resolve() == stock.resolve() for path in found),
+            "a DCS install named by DCS_ROOT is found even without the registry",
+            found,
+        )
 
 
 # ---------------------------------------------------------------------------
@@ -1634,6 +1655,24 @@ def _check_panel(c: Checker, lua: tuple[Path, Path, Path]) -> None:
         and "SPEECH Player: Place the wheel chocks 4.5 1" in run.lines,
         "panel: mute hides the DCS pilot line, then puts the speech folder back",
         (quiet, after, during, calls, run.lines),
+    )
+
+    run = _PanelRun(lua, "dxgui")
+    try:
+        ping = ask(run, "ping")
+        placed = ask(run, "chocks_on")
+        time.sleep(0.15)
+        calls = run.calls()
+    finally:
+        run.close()
+    c.ok(
+        ping.ready and placed.ok
+        and "GUI setup" in run.lines
+        and "GUI highspeed true" in run.lines
+        and "GUI callback" in run.lines
+        and calls == ["CALL raw 101 1 true PLAYER"],
+        "panel: without VAICOM the block starts the radio menu update loop",
+        (ping, placed, calls, run.lines),
     )
 
 

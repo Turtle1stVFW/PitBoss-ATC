@@ -762,7 +762,13 @@ class MissionPlanner(tk.Tk):
         DCS's radio menu file. Nothing is written unless the pilot says yes.
         """
         rows = install_dcs_radio_export.panel_status_all()
-        if not rows or all(row.get("panel_ready") for row in rows):
+        if not rows:
+            return (
+                "\n\nThe DCS install folder was not found, so the multiplayer "
+                "radio menu block was not added. Ground crew requests on a "
+                "multiplayer client need that block."
+            )
+        if all(row.get("panel_ready") for row in rows):
             return ""
         if not messagebox.askyesno(
             "Ground crew in multiplayer",
@@ -813,7 +819,12 @@ class MissionPlanner(tk.Tk):
                 f"    ground crew hook: {hook}"
                 f"   ·   autoexec.cfg permission: {allowed}"
             )
-        for row in install_dcs_radio_export.panel_status_all():
+        panel_rows = install_dcs_radio_export.panel_status_all()
+        if not panel_rows:
+            lines.append(
+                "DCS install folder not found: multiplayer radio menu block not checked"
+            )
+        for row in panel_rows:
             if row.get("panel_ready"):
                 panel = "yes"
             elif row.get("panel_present"):
