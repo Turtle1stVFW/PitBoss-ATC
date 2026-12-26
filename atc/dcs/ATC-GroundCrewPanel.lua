@@ -14,7 +14,7 @@ do
   local UNIT = "F-16C_50"
   local MUTE_HOLD = 3.0
   local MUTE_SPEECH = 0.4
-  local VERSION = 3
+  local VERSION = 4
   local mute_speech = false
 
   local VERBS = {
@@ -278,6 +278,22 @@ do
     return out
   end
 
+  -- Lua search paths are semicolon-separated. A missing trailing semicolon
+  -- glues the next folder onto LuaSocket and crashes DCS while the mission loads.
+  local function add_search_path(field, extra)
+    local current = ROOT.package[field] or ""
+    if ROOT.string.find(current, extra, 1, true) then
+      if current ~= "" and ROOT.string.sub(current, -1) ~= ";" then
+        ROOT.package[field] = current .. ";"
+      end
+      return
+    end
+    if current ~= "" and ROOT.string.sub(current, -1) ~= ";" then
+      current = current .. ";"
+    end
+    ROOT.package[field] = current .. extra .. ";"
+  end
+
   local function bind()
     if sock then
       return sock
@@ -288,8 +304,8 @@ do
     end
     next_bind = now + 5
     local ok, result = ROOT.pcall(function()
-      ROOT.package.path = ROOT.package.path .. ";.\\LuaSocket\\?.lua"
-      ROOT.package.cpath = ROOT.package.cpath .. ";.\\LuaSocket\\?.dll"
+      add_search_path("path", ".\\LuaSocket\\?.lua")
+      add_search_path("cpath", ".\\LuaSocket\\?.dll")
       local socket = ROOT.require("socket")
       local udp = socket.udp()
       local bound, err = udp:setsockname(HOST, PORT)

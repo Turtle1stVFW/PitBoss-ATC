@@ -40,7 +40,7 @@
 
 local GC = {}
 
-GC.VERSION = 6
+GC.VERSION = 7
 GC.MUTE_HOLD = 3.0     -- seconds the DCS pilot line stays hidden after a muted request
 GC.MUTE_SPEECH = 0.4   -- seconds DCS waits on a muted pilot line before the ground crew answers
 GC.HOST = "127.0.0.1"
@@ -569,8 +569,23 @@ local function open_socket(now)
   GC._nextBind = now + GC.REBIND
   local ok, sock = pcall(function()
     if not GC._socket then
-      package.path = package.path .. ";.\\LuaSocket\\?.lua"
-      package.cpath = package.cpath .. ";.\\LuaSocket\\?.dll"
+      -- Keep the trailing semicolon. Without it the next search folder is
+      -- glued onto LuaSocket and a later require can crash DCS.
+      local function add_search_path(field, extra)
+        local current = package[field] or ""
+        if string.find(current, extra, 1, true) then
+          if current ~= "" and string.sub(current, -1) ~= ";" then
+            package[field] = current .. ";"
+          end
+          return
+        end
+        if current ~= "" and string.sub(current, -1) ~= ";" then
+          current = current .. ";"
+        end
+        package[field] = current .. extra .. ";"
+      end
+      add_search_path("path", ".\\LuaSocket\\?.lua")
+      add_search_path("cpath", ".\\LuaSocket\\?.dll")
       GC._socket = require("socket")
     end
     local udp = assert(GC._socket.udp())
