@@ -1670,7 +1670,8 @@ def _check_panel(c: Checker, lua: tuple[Path, Path, Path]) -> None:
         and "GUI setup" in run.lines
         and "GUI highspeed true" in run.lines
         and "GUI callback" in run.lines
-        and calls == ["CALL raw 101 1 true PLAYER"],
+        and calls == ["CALL raw 101 1 true PLAYER"]
+        and any(line.startswith("PATH ") and line.endswith(";") and ".\\LuaSocket\\?.lua;" in line for line in run.lines),
         "panel: without VAICOM the block starts the radio menu update loop",
         (ping, placed, calls, run.lines),
     )

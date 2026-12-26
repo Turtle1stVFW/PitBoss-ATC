@@ -160,7 +160,8 @@ VAICOM sends the command. The path that carries it is that radio menu file.
 Install DCS export… asks before it adds a marked PitBoss block to the same file.
 The block listens on `127.0.0.1:8770`, accepts the same fixed words as the hook,
 starts the radio menu update loop so the listener runs without VAICOM, and
-leaves VAICOM's own block alone. The file is backed up first as
+leaves VAICOM's own block alone. The LuaSocket search path it adds keeps the
+trailing semicolon, so later mission scripts can still load. The file is backed up first as
 `RadioCommandDialogsPanel.lua.pitboss-backup`. `--remove-panel` takes only the
 PitBoss block out. If VAICOM later resets the radio menu file, run Install DCS
 export… again. A server that requires pure client scripts can refuse a modified

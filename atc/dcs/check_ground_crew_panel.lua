@@ -150,6 +150,7 @@ else
 end
 
 pump()
+out("PATH " .. tostring(package.path))
 out("READY")
 local deadline = socket.gettime() + seconds
 while socket.gettime() < deadline do
