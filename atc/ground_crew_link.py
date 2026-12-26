@@ -186,6 +186,9 @@ class GroundCrewLink:
             panel = self._ask(self.panel_port, packet, verb, ident, wait)
             if panel.answered:
                 reply = panel
+            elif reply.reason == REASON_BLOCKED:
+                extra = "radio menu block: no answer"
+                reply.detail = (reply.detail + " | " + extra) if reply.detail else extra
         reply.elapsed = round(time.monotonic() - started, 3)
         return self._keep(reply)
 

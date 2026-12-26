@@ -14,7 +14,7 @@ do
   local UNIT = "F-16C_50"
   local MUTE_HOLD = 3.0
   local MUTE_SPEECH = 0.4
-  local VERSION = 2
+  local VERSION = 3
   local mute_speech = false
 
   local VERBS = {
@@ -36,6 +36,7 @@ do
 
   local sock = nil
   local next_bind = 0
+  local bind_warned = false
   local unmute_at = nil
   local saved_dir = nil
   local saved_navy = nil
@@ -301,7 +302,11 @@ do
     end)
     if ok then
       sock = result
+      bind_warned = false
       say("radio menu listener on " .. HOST .. ":" .. PORT)
+    elseif not bind_warned then
+      bind_warned = true
+      say("radio menu listener failed: " .. ROOT.tostring(result))
     end
     return sock
   end
@@ -360,11 +365,20 @@ do
     return ROOT.require("dxgui")
   end)
   if ok_gui and Gui and Gui.AddUpdateCallback then
+    -- The radio menu state does not pump update callbacks on its own.
+    -- VAICOM starts that pump when the jet is entered. Without this, the
+    -- listener never runs on a client that does not have VAICOM.
+    if Gui.SetupApplicationUpdateCallback then
+      ROOT.pcall(Gui.SetupApplicationUpdateCallback)
+    end
+    if Gui.EnableHighSpeedUpdate then
+      ROOT.pcall(Gui.EnableHighSpeedUpdate, true)
+    end
     Gui.AddUpdateCallback(poll)
     say("radio menu bridge v" .. VERSION .. " loaded")
   else
     -- The offline harness has no dxgui. It calls this poll itself.
-    PITBOSS_GROUND_POLL = poll
+    ROOT.PITBOSS_GROUND_POLL = poll
     say("radio menu bridge v" .. VERSION .. " loaded")
   end
 end

@@ -681,7 +681,8 @@ ground crew reply still plays. Untick it to leave the DCS pilot line as it is.
 | “Request repair.” | Request repair |
 
 These calls have to be heard word for word, so a near miss does not move the
-chocks. They work at any point in the launch, including with the battery off and
+chocks. On a multiplayer client the request goes through the radio menu block
+from Install DCS export…, and that block works with or without VAICOM. They work at any point in the launch, including with the battery off and
 after he has unplugged. With the battery off he answers from outside the jet.
 
 **Install DCS export…** copies the hook into `Saved Games\DCS*\Scripts\Hooks\`

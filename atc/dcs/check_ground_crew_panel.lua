@@ -106,19 +106,54 @@ log = {
   end,
 }
 
+local callbacks = {}
+if scenario == "dxgui" then
+  -- Stock DCS does not pump radio-menu callbacks until something starts
+  -- the GUI update loop. The block has to start that loop itself.
+  package.preload["dxgui"] = function()
+    return {
+      SetupApplicationUpdateCallback = function()
+        out("GUI setup")
+      end,
+      EnableHighSpeedUpdate = function(on)
+        out("GUI highspeed " .. tostring(on))
+      end,
+      AddUpdateCallback = function(fn)
+        callbacks[#callbacks + 1] = fn
+        out("GUI callback")
+      end,
+    }
+  end
+end
+
 local handle = assert(io.open(panel_path, "rb"))
 local source = handle:read("*a")
 handle:close()
 local patched, count = source:gsub("local PORT = 8770", "local PORT = " .. tostring(port))
 assert(count == 1, "expected exactly one PORT line in the panel block")
 assert(loadstring(patched, "=ATC-GroundCrewPanel.lua"))()
-assert(type(PITBOSS_GROUND_POLL) == "function", "the panel block did not expose its poll")
 
-PITBOSS_GROUND_POLL()
+local function pump()
+  if scenario == "dxgui" then
+    for i = 1, #callbacks do
+      callbacks[i]()
+    end
+    return
+  end
+  PITBOSS_GROUND_POLL()
+end
+
+if scenario == "dxgui" then
+  assert(#callbacks == 1, "the panel block did not register its GUI callback")
+else
+  assert(type(PITBOSS_GROUND_POLL) == "function", "the panel block did not expose its poll")
+end
+
+pump()
 out("READY")
 local deadline = socket.gettime() + seconds
 while socket.gettime() < deadline do
-  PITBOSS_GROUND_POLL()
+  pump()
   socket.sleep(0.005)
 end
 out("STOPPED")
