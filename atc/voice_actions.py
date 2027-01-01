@@ -85,15 +85,23 @@ def _hostile_coalition(airport: dict[str, Any]) -> str:
         return "red"
 
 
+def _winds_agency(airport: dict[str, Any], channel: str | None) -> str:
+    ch = str(channel or "").strip().lower()
+    if ch in atc_phrase.FATNESS_CHANNELS:
+        return atc_phrase.fatness_spoken(ch)
+    return str(airport.get("name") or "").strip()
+
+
 def build_winds_reply(
     airport: dict[str, Any],
     callsign: str,
     weather: atc_phrase.Weather,
     runway: str | None = None,
+    channel: str | None = None,
 ) -> str:
     """Wind only — runway is not part of a winds check."""
     del runway  # kept for call-site compatibility
-    agency = str(airport.get("name") or "").strip()
+    agency = _winds_agency(airport, channel)
     wind = atc_phrase.speak_wind(weather.wind_dir, weather.wind_speed_kt)
     return f"{atc_phrase.speak_callsign(callsign)}, {agency}, {wind}."
 
@@ -102,8 +110,9 @@ def build_altimeter_reply(
     airport: dict[str, Any],
     callsign: str,
     weather: atc_phrase.Weather,
+    channel: str | None = None,
 ) -> str:
-    agency = str(airport.get("name") or "").strip()
+    agency = _winds_agency(airport, channel)
     altimeter = atc_phrase.speak_altimeter(weather.altimeter_inhg)
     return f"{atc_phrase.speak_callsign(callsign)}, {agency}, altimeter {altimeter}."
 

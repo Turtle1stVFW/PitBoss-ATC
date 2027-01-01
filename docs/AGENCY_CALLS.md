@@ -56,7 +56,7 @@ These are not pinned to a single agency (or are available broadly).
 - **Pilot call:** `<Agency>, <Callsign>, say winds`
 - **Does:** current winds
 - **Keywords:** `_ASKING` + `how` **AND** `wind` | `winds`
-- **Response:** <Callsign>, <AgencyOrAirport>, <Winds>.
+- **Response:** <Callsign>, <AgencyOrAirport>, <Winds>. On Fatness the agency is Fatness six three / six four and the winds are Creech (KINS), not Nellis.
 
 ### `request_altimeter`
 
@@ -387,7 +387,7 @@ These are not pinned to a single agency (or are available broadly).
 
 ## Fatness (`fatness_63` 361.600 AM, `fatness_64` 288.800 AM)
 
-Address `fatness six four` or `fatness six three` (also `sixty four` / `sixty three` and `64` / `63`). Fatness answers “Fatness six four” / “Fatness six three”. Check-in (`fatness_check_in`) is a short call (“Fatness six four, <Callsign>” or “checking in”); the reply is Creech (KINS) altimeter and surface wind, the live east (left-hand) and west (right-hand) circles and strafe pits, then scores recorded, cleared entry, and check out when finished. Checkout (`fatness_check_out`) is “playtime complete”, “range complete”, or “request range exit”; Fatness copies ordnance expended and switches safe, records scores to the range board, and approves the change back to Blackjack.
+Address `fatness six four` or `fatness six three` (also `sixty four` / `sixty three` and `64` / `63`). Fatness answers “Fatness six four” / “Fatness six three”. Check-in (`fatness_check_in`) is a short call (“Fatness six four, <Callsign>” or “checking in”); the reply is Creech (KINS) altimeter and surface wind, the live east (left-hand) and west (right-hand) circles and strafe pits, then scores recorded, cleared entry, and check out when finished. Checkout (`fatness_check_out`) is “playtime complete”, “range complete”, or “request range exit”; Fatness copies ordnance expended and switches safe, records scores to the range board, and approves the change back to Blackjack. “Give me the winds” on Fatness is answered as Fatness with Creech range winds.
 
 ### Ad-hoc / C2 / tanker info
 
@@ -1053,9 +1053,9 @@ Address `fatness six four` or `fatness six three` (also `sixty four` / `sixty th
 #### `tanker_astern`
 
 - **Pilot call:** <TankerCallsign>, <Callsign>, astern
-- **Does:** use DCS Ready pre-contact (cleared contact)
+- **Does:** send DCS Ready pre-contact to the named tanker (cleared contact)
 - **Keywords:** `astern` | `pre contact` | `precontact` | `pre-contact` | `left observation` | `observation` | `on the left` | `echelon left`
-- **Response:** *(no SRS reply — use DCS tanker radio: Ready pre-contact)*
+- **Response:** *(no SRS reply — PitBoss sends DCS Ready pre-contact to that tanker)*
 
 #### `tanker_chat_start`
 
@@ -1090,14 +1090,15 @@ Address `fatness six four` or `fatness six three` (also `sixty four` / `sixty th
 
 - **Pilot call:** <TankerCallsign>, <Callsign>, going exit high, thanks for the fuel
 - **Does:** boom goodbye + DCS disconnect
-- **Keywords:** `request departure` | `cleared to depart` | `done with the tanker` | `exit high` | `exit low` | `going high` | `going low` | `thanks for the fuel` | `thanks for the gas` | `appreciate the fuel` | `appreciate the gas`
+- **Keywords:** `request departure` | `cleared to depart` | `done with the tanker` | `done refueling` | `finished refueling` | `refueling complete` | `fuel complete` | `i am done` | `i m done` | `we re done` | `we're done` | `finished` | `exit high` | `exit low` | `going high` | `going low` | `thanks for the fuel` | `thanks for the gas` | `appreciate the fuel` | `appreciate the gas`
 - **Response:** <Callsign>, <TankerCallsign>, copy, you're cleared off. Thanks for flying with us. *(variant pool)*
 
 #### `tanker_disconnect`
 
-- **Pilot call:** <TankerCallsign>, <Callsign>, disconnect
+- **Pilot call:** <TankerCallsign>, <Callsign>, abort
 - **Does:** use DCS Abort refueling
-- **Keywords:** `disconnect` | `request disconnect` | `coming off` | `abort refueling`
+- **Keywords:** `abort refueling` | `abort refuel` | `abort the refuel` | `aborting refuel` | `aborting refueling` | `cancel refueling` | `cancel refuel` | `cancel my refuel` | `cancel the refuel` | `stop refueling` | `stop refuel` | `stop the refuel` | `request disconnect` | `coming off the boom` | `off the boom` | `coming off` | `disconnecting` | `disconnect` | `aborting` | `abort` | `cancel`
+- **Veto:** `about`, `how about`, `what about`
 - **Response:** *(no SRS reply — use DCS tanker radio: Abort refueling)*
 
 ### Official AAR notes

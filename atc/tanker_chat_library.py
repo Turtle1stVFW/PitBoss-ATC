@@ -1536,6 +1536,21 @@ THREADS: list[dict[str, Any]] = [
         "stable_looking",
         "You're looking real stable from here. Sit there, drink whatever counts as coffee "
         "in a Viper, and let us do the boring part.",
+        R(
+            "Thanks",
+            "You bet. Stay easy on the boom. We'll keep her steady.",
+            "thanks",
+            "thank",
+            "copy",
+            "roger",
+        ),
+        R(
+            "Trying",
+            "Trying, copy. That's the whole job. Boring is a compliment up here.",
+            "trying",
+            "stable",
+            "easy",
+        ),
     ),
     Riff(
         "snack_jealousy",
@@ -1563,6 +1578,22 @@ THREADS: list[dict[str, Any]] = [
         "orbit_thoughts",
         "We've been drawing circles up here so long the autopilot filed for overtime. "
         "You're the entertainment. Try not to make it too interesting.",
+        R(
+            "Ha",
+            "Ha, copy. We'll take boring entertainment. The other kind makes paperwork.",
+            "ha",
+            "haha",
+            "lol",
+            "funny",
+        ),
+        R(
+            "Long",
+            "Long, copy. Circles are the job. You showing up is the break.",
+            "long",
+            "bored",
+            "forever",
+            "hours",
+        ),
     ),
     Riff(
         "window_seat",
@@ -1694,6 +1725,22 @@ THREADS: list[dict[str, Any]] = [
         "weather_report",
         "Unofficial weather from twenty-six thousand — clear, a little bumpy on the edges, "
         "and one hundred percent chance of somebody asking about coffee again.",
+        R(
+            "Nice",
+            "Nice, copy. We'll take clear and a little bump. Beats the soup.",
+            "nice",
+            "clear",
+            "good",
+            "pretty",
+        ),
+        R(
+            "Bumpy",
+            "Bumpy, copy. Edges are always like that. Stay easy and we'll stay steady.",
+            "bumpy",
+            "bump",
+            "rough",
+            "turbulence",
+        ),
     ),
     Riff(
         "almost_done",
@@ -1934,6 +1981,21 @@ THREADS: list[dict[str, Any]] = [
         "navy_callsigns",
         "Navy callsigns sound like a bar fight and a boat manual had a baby. "
         "Meanwhile you're over here just trying to drink cold coffee and not hit us. Respect.",
+        R(
+            "Ha",
+            "Ha, copy. We still have to say them with a straight face. Mostly.",
+            "ha",
+            "haha",
+            "lol",
+            "funny",
+        ),
+        R(
+            "Navy",
+            "Navy, copy. Good people. Callsigns from another planet. We manage.",
+            "navy",
+            "boat",
+            "hornet",
+        ),
     ),
     Riff(
         "eagle_paint",

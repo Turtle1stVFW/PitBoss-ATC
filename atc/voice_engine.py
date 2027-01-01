@@ -111,7 +111,9 @@ _BASE_PROMPT = (
     "request picture, bogey dope, declare, alpha check, bullseye, angels, rolling departure, "
     "line up and wait, gear down full stop, tactical overhead, high key, low key, base key, "
     "SFO, simulated flameout, the option, on the go, say again. "
-    "Bandsaw, Bandsaw, band saw."
+    "Bandsaw, Bandsaw, band saw. "
+    "Texaco, request rejoin, ready pre-contact, abort, cancel refueling, "
+    "disconnect, I'm done, I'm exiting, thanks for the fuel."
 )
 
 
@@ -810,7 +812,12 @@ def same_button(a: dict[str, Any] | None, b: dict[str, Any] | None) -> bool:
 
 
 def execute_intent(
-    match: voice_intent.Match, engine: Any, *, from_ptt: bool = False
+    match: voice_intent.Match,
+    engine: Any,
+    *,
+    from_ptt: bool = False,
+    local_dcs: bool = True,
+    transmit: bool = True,
 ) -> dict[str, Any]:
     """
     Carry out a matched intent against a FlowEngine.
@@ -823,13 +830,17 @@ def execute_intent(
     it can be exercised from tests and the CLI.
     """
     if not from_ptt:
-        return _execute_intent_body(match, engine)
+        return _execute_intent_body(
+            match, engine, local_dcs=local_dcs, transmit=transmit
+        )
     reason = _ptt_off_frequency_reason(engine)
     if reason:
         return {"action": "blocked", "detail": f"Blocked: {reason}"}
     srs_radio.set_voice_keyed_gate(True)
     try:
-        return _execute_intent_body(match, engine)
+        return _execute_intent_body(
+            match, engine, local_dcs=local_dcs, transmit=transmit
+        )
     finally:
         srs_radio.set_voice_keyed_gate(False)
 
@@ -876,7 +887,11 @@ def _ptt_off_frequency_reason(engine: Any) -> str:
 
 
 def _execute_intent_body(
-    match: voice_intent.Match, engine: Any
+    match: voice_intent.Match,
+    engine: Any,
+    *,
+    local_dcs: bool = True,
+    transmit: bool = True,
 ) -> dict[str, Any]:
     intent = match.intent
     if intent == "say_again":
@@ -995,10 +1010,13 @@ def _execute_intent_body(
         "tanker_contact",
         "tanker_disconnect",
         "tanker_depart",
+        "tanker_observation",
+        "tanker_dcs_precontact",
+        "tanker_dcs_abort",
         "tanker_chat_start",
         "tanker_chat_reply",
         "tanker_chat_stop",
-    ):
+    ) or str(intent).startswith("tanker_chat_choice_"):
         return execute_tanker_action(
             engine,
             intent,
@@ -1006,6 +1024,8 @@ def _execute_intent_body(
             airport=airport,
             callsign=callsign,
             opus=opus,
+            local_dcs=local_dcs,
+            transmit=transmit,
         )
 
     if intent in (
@@ -2255,9 +2275,23 @@ def _speak_reply(
 ) -> dict[str, Any]:
     channel = _resolve_tx_channel(engine, airport, match)
     if intent == "request_winds":
-        text = voice_actions.build_winds_reply(airport, callsign, weather)
+        wx = (
+            atc_phrase.range_weather(engine.config, weather)
+            if channel in atc_phrase.FATNESS_CHANNELS
+            else weather
+        )
+        text = voice_actions.build_winds_reply(
+            airport, callsign, wx, channel=channel
+        )
     elif intent == "request_altimeter":
-        text = voice_actions.build_altimeter_reply(airport, callsign, weather)
+        wx = (
+            atc_phrase.range_weather(engine.config, weather)
+            if channel in atc_phrase.FATNESS_CHANNELS
+            else weather
+        )
+        text = voice_actions.build_altimeter_reply(
+            airport, callsign, wx, channel=channel
+        )
     else:
         if channel not in ("blackjack", "bandsaw", "joshua", "ops", "other"):
             channel = "blackjack"
@@ -2682,6 +2716,8 @@ def execute_tanker_action(
     airport: dict[str, Any] | None = None,
     callsign: str = "",
     opus: Any = None,
+    local_dcs: bool = True,
+    transmit: bool = True,
 ) -> dict[str, Any]:
     """C2 vectors + missing join calls. DCS radio keeps cleared contact."""
     import tanker as tanker_mod
@@ -2812,6 +2848,21 @@ def execute_tanker_action(
                 freq = None
         if hasattr(engine, "save_state"):
             engine.save_state()
+        if not transmit:
+            tanker_chat_mod.arm_tx_guard(engine.state, text)
+            if hasattr(engine, "save_state"):
+                engine.save_state()
+            result = {
+                "action": "transmit",
+                "text": text,
+                "channel": "tanker",
+                "detail": "client-generated, host will TX",
+            }
+            if schedule_break:
+                result = tanker_chat_mod.attach_continuation_deferred(
+                    result, engine.state
+                )
+            return result
         result = _transmit(engine, ap, text, "tanker", freq_mhz=freq)
         tanker_chat_mod.arm_tx_guard(engine.state, text)
         if hasattr(engine, "save_state"):
@@ -2885,6 +2936,8 @@ def execute_tanker_action(
                 engine.save_state()
         return _transmit(engine, ap, text, channel)
 
+    dcs_reply = _send_dcs_tanker_call(engine, action, named, tanker) if local_dcs else ""
+
     if action in tanker_mod.DCS_TANKER_ACTIONS:
         tanker_mod.apply_tanker_phase(
             engine.state,
@@ -2919,6 +2972,17 @@ def execute_tanker_action(
             result["detail"] = result.get("hint")
             return result
         hint = tanker_mod.dcs_tanker_radio_hint(action)
+        if dcs_reply is not None and getattr(dcs_reply, "ok", False):
+            who = str(getattr(dcs_reply, "detail", "") or "")
+            detail = "Passed to the DCS tanker" + (f" {who}" if who else "")
+            return {
+                "action": "dcs",
+                "detail": detail,
+                "channel": "tanker",
+                "text": detail,
+            }
+        if dcs_reply is not None and getattr(dcs_reply, "reason", ""):
+            hint = f"{hint} ({dcs_reply.text})"
         return {
             "action": "hint",
             "detail": hint,
@@ -2934,6 +2998,8 @@ def execute_tanker_action(
     )
     if action == "tanker_check_in":
         tanker_mod.mark_rejoined(engine.state, True)
+        if local_dcs:
+            _send_dcs_tanker_call(engine, action, named, tanker)
     builders = {
         "tanker_check_in": tanker_mod.build_tanker_check_in,
     }
@@ -2952,7 +3018,53 @@ def execute_tanker_action(
     return _transmit(engine, ap, text, "tanker", freq_mhz=freq)
 
 
-def speak_tanker_line(engine: Any, text: str) -> dict[str, Any]:
+def is_tanker_chat_intent(intent: str) -> bool:
+    key = str(intent or "").strip()
+    return key in {
+        "tanker_chat_start",
+        "tanker_chat_reply",
+        "tanker_chat_stop",
+    } or key.startswith("tanker_chat_choice_")
+
+
+def compose_client_tanker_chat(
+    engine: Any, match: voice_intent.Match
+) -> dict[str, Any]:
+    """Write the boom line on the flying PC. The Host only transmits it."""
+    return execute_intent(match, engine, from_ptt=True, transmit=False)
+
+
+def snapshot_tanker_chat_state(state: dict[str, Any] | None) -> dict[str, Any]:
+    """Seat boom-chat keys the Client already wrote, for the Host to TX."""
+    import tanker as tanker_mod
+
+    if not isinstance(state, dict):
+        return {}
+    out: dict[str, Any] = {}
+    for key in tanker_mod.CHAT_STATE_KEYS:
+        if key in state:
+            out[key] = state[key]
+    return out
+
+
+def apply_tanker_chat_state(
+    state: dict[str, Any] | None, snapshot: dict[str, Any] | None
+) -> None:
+    """Copy a Client boom-chat snapshot onto the Host seat."""
+    import tanker as tanker_mod
+
+    if not isinstance(state, dict) or not isinstance(snapshot, dict):
+        return
+    for key in tanker_mod.CHAT_STATE_KEYS:
+        if key in snapshot:
+            state[key] = snapshot[key]
+        else:
+            state.pop(key, None)
+
+
+def speak_tanker_line(
+    engine: Any, text: str, *, record: bool = True
+) -> dict[str, Any]:
     """TX a boom-chat line the Client already wrote (Ollama on the flying PC)."""
     import tanker as tanker_mod
     import tanker_chat as tanker_chat_mod
@@ -2962,7 +3074,8 @@ def speak_tanker_line(engine: Any, text: str) -> dict[str, Any]:
         return {"action": "none", "detail": "empty tanker line"}
     ap = engine.airport()
     freq = tanker_mod.tanker_target_mhz(engine.state)
-    tanker_chat_mod.append_history(engine.state, "boom", spoken)
+    if record:
+        tanker_chat_mod.append_history(engine.state, "boom", spoken)
     tanker_chat_mod.arm_tx_guard(engine.state, spoken)
     if hasattr(engine, "save_state"):
         engine.save_state()
@@ -2973,6 +3086,114 @@ def speak_tanker_line(engine: Any, text: str) -> dict[str, Any]:
         result if isinstance(result, dict) else {"action": "transmit", "text": spoken},
         engine.state,
     )
+
+
+def _send_dcs_tanker_call(
+    engine: Any,
+    action: str,
+    named: str,
+    tanker: dict[str, Any] | None,
+) -> Any:
+    """Send the DCS tanker radio-menu call to the named tanker.
+
+    Callsign picks the tanker. Frequency only breaks a tie, because two
+    tankers can sit in the same area on the same frequency.
+    """
+    import ground_crew_link
+    import tanker as tanker_mod
+
+    verb = {
+        "tanker_check_in": "tanker_rejoin",
+        "tanker_astern": "tanker_precontact",
+        "tanker_observation": "tanker_precontact",
+        "tanker_dcs_precontact": "tanker_precontact",
+        "tanker_disconnect": "tanker_abort",
+        "tanker_depart": "tanker_abort",
+        "tanker_dcs_abort": "tanker_abort",
+    }.get(action)
+    if not verb:
+        return None
+    callsign = ""
+    if named and tanker_mod.tanker_name_is_specific(named):
+        callsign = named
+    elif tanker:
+        callsign = str(tanker.get("callsign") or "")
+    if not callsign and isinstance(getattr(engine, "state", None), dict):
+        callsign = str(engine.state.get("tanker_callsign") or "")
+    # No name yet: DCS still takes the call when only one tanker is up.
+    freq = None
+    if tanker:
+        try:
+            freq = float(tanker.get("freq_mhz") or 0) or None
+        except (TypeError, ValueError):
+            freq = None
+    if freq is None:
+        freq = tanker_mod.tanker_target_mhz(getattr(engine, "state", None))
+    config = getattr(engine, "config", None) or {}
+    flag = config.get("crew_chief_mute_dcs_voice", True) if isinstance(config, dict) else True
+    mute = True if flag is None else bool(flag)
+    try:
+        return ground_crew_link.GroundCrewLink().request(
+            verb, mute=mute, callsign=callsign, freq_mhz=freq
+        )
+    except Exception:  # noqa: BLE001
+        return None
+
+
+DCS_TANKER_RADIO_INTENTS = frozenset(
+    {
+        "tanker_check_in",
+        "tanker_astern",
+        "tanker_observation",
+        "tanker_dcs_precontact",
+        "tanker_disconnect",
+        "tanker_depart",
+        "tanker_dcs_abort",
+    }
+)
+
+
+def send_local_tanker_radio(
+    match: voice_intent.Match,
+    result: dict[str, Any] | None,
+    config: dict[str, Any] | None = None,
+) -> Any:
+    """Send the DCS tanker menu call from the PC that is flying the jet.
+
+    A client posts the radio intent to the Host. The Host answers the radio
+    call, and this PC sends the DCS command to its own loopback. Another
+    pilot's call never reaches this function: each PC transcribes only its
+    own microphone, and the Host does not send the DCS command.
+    """
+    if not isinstance(result, dict):
+        return None
+    if result.get("action") == "blocked" or result.get("ok") is False:
+        return None
+    intent = str(getattr(match, "intent", "") or "")
+    if intent not in DCS_TANKER_RADIO_INTENTS:
+        return None
+    import tanker as tanker_mod
+
+    transcript = str(match.normalized or match.transcript or "")
+    named = tanker_mod.extract_tanker_name(transcript) or str(
+        (match.slots or {}).get("tanker") or ""
+    )
+    state = result.get("flow_state") if isinstance(result.get("flow_state"), dict) else {}
+    tanker = None
+    callsign = str(state.get("tanker_callsign") or "")
+    if callsign:
+        tanker = {
+            "callsign": callsign,
+            "freq_mhz": state.get("tanker_freq_mhz"),
+        }
+
+    class _Local:
+        pass
+
+    engine = _Local()
+    engine.state = state
+    engine.config = config if isinstance(config, dict) else {}
+    return _send_dcs_tanker_call(engine, intent, named, tanker)
 
 
 def resolve_tanker_chat(

@@ -63,6 +63,7 @@ _CHAT_STATE_KEYS = (
     "tanker_chat_last_spoke",
     "tanker_chat_last_canned",
     "tanker_chat_said",
+    "tanker_chat_deck",
 )
 
 CHAT_STATE_KEYS = _CHAT_STATE_KEYS

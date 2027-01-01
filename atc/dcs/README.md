@@ -69,12 +69,13 @@ packets never leave the PC.
 
 - About **10 Hz**: read 45 cockpit arguments, send only the ones that changed
 - Every second: one full set, so PitBoss catches up after it starts late
+- Height above the ground, so the crew chief can stay quiet once the jet is airborne
 - Any other aircraft, or no aircraft: one keepalive every 5 s and nothing else
 
 A packet looks like this — argument number to value, as DCS draws the cockpit:
 
 ```json
-{"t": 412.6, "unit": "F-16C_50", "seq": 881, "full": 0, "a": {"510": 1, "95": 0.36}}
+{"t": 412.6, "unit": "F-16C_50", "seq": 881, "full": 0, "agl": 3.2, "a": {"510": 1, "95": 0.36}}
 ```
 
 The list of arguments is `CC.ARGS` at the top of `ATC-CockpitExport.lua`; the
@@ -105,7 +106,10 @@ the threshold to change is in `f16c.json` under `conditions`.
 ## Ground crew hook
 
 The hook listens on `127.0.0.1:8769` and accepts only `ping`, `chocks_on`,
-`chocks_off`, `power_on`, `power_off`, `rearm` and `repair`. A request may end
+`chocks_off`, `power_on`, `power_off`, `rearm`, `repair`, `tanker_rejoin`,
+`tanker_precontact` and `tanker_abort`. A tanker call may name the tanker
+(`cs=TEXACO1`), because two tankers can share a frequency. With no name, the
+call goes through only when exactly one tanker is up. A request may end
 with ` mute` to hide the DCS pilot line and its subtitle for that request, and to cut the wait before the ground crew answers. It runs Lua written
 in the hook, and only in an F-16C on the ground. The radio menu is in the
 `server` state in single player. Recent DCS builds need the `autoexec.cfg`

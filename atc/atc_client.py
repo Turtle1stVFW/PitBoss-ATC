@@ -96,7 +96,12 @@ class AtcClient:
             self.hello()
 
     def post_intent(
-        self, match: voice_intent.Match, *, from_ptt: bool = False
+        self,
+        match: voice_intent.Match,
+        *,
+        from_ptt: bool = False,
+        boom_text: str = "",
+        boom_state: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         self._ensure_session()
         body = {
@@ -113,6 +118,11 @@ class AtcClient:
             "expected": match.expected,
             "summarised": match.summarised,
         }
+        spoken = " ".join(str(boom_text or "").split()).strip()
+        if spoken:
+            body["boom_text"] = spoken[:480]
+        if isinstance(boom_state, dict) and boom_state:
+            body["boom_state"] = boom_state
         body.update(_radio_payload(self.config))
         data = self._request("POST", "/v1/intent", body, timeout=100)
         if isinstance(data, dict):
@@ -477,21 +487,33 @@ def _ownship_payload(config: dict[str, Any]) -> list[float] | None:
 
 
 def _ownship_alt_ft(config: dict[str, Any]) -> float | None:
-    """Map-jet altitude in feet, so Host alpha checks can say angels."""
+    """Ownship altitude in feet, so Host Watch and alpha checks have a height."""
     try:
         inj = atc_phrase.read_ownship_inject(config=config)
     except Exception:
         inj = None
-    if not isinstance(inj, dict):
+    if isinstance(inj, dict):
+        for key in ("alt_ft", "alt_ft_msl"):
+            raw = inj.get(key)
+            if raw in (None, ""):
+                continue
+            try:
+                alt = float(raw)
+            except (TypeError, ValueError):
+                continue
+            if alt > 0:
+                return alt
+    try:
+        radar = atc_phrase.fetch_caoc_radar(config, max_age_s=5.0)
+        units = atc_phrase.caoc_air_units(list((radar or {}).get("units") or []))
+        own = atc_phrase.match_caoc_unit_for_flight(
+            units,
+            callsign=atc_phrase.callsign_override(config) or None,
+            config=config,
+        )
+        alt_m = float((own or {}).get("altMeters"))
+        if alt_m > 0:
+            return alt_m * 3.28084
+    except (TypeError, ValueError, OSError):
         return None
-    for key in ("alt_ft", "alt_ft_msl"):
-        raw = inj.get(key)
-        if raw in (None, ""):
-            continue
-        try:
-            alt = float(raw)
-        except (TypeError, ValueError):
-            continue
-        if alt > 0:
-            return alt
     return None

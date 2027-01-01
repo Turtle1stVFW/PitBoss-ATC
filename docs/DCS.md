@@ -69,12 +69,13 @@ packets never leave the PC.
 
 - About **10 Hz**: read 45 cockpit arguments, send only the ones that changed
 - Every second: one full set, so PitBoss catches up after it starts late
+- Height above the ground, so the crew chief can stay quiet once the jet is airborne
 - Any other aircraft, or no aircraft: one keepalive every 5 s and nothing else
 
 A packet looks like this — argument number to value, as DCS draws the cockpit:
 
 ```json
-{"t": 412.6, "unit": "F-16C_50", "seq": 881, "full": 0, "a": {"510": 1, "95": 0.36}}
+{"t": 412.6, "unit": "F-16C_50", "seq": 881, "full": 0, "agl": 3.2, "a": {"510": 1, "95": 0.36}}
 ```
 
 The list of arguments is `CC.ARGS` at the top of `ATC-CockpitExport.lua`; the
@@ -107,13 +108,28 @@ the threshold to change is in `f16c.json` under `conditions`.
 Wheel chocks, ground power, the Rearm & Refuel window and a repair are radio-menu
 commands. DCS issues them from its radio menu, not from the export scripts, and
 there is no keybind for chocks or ground power. The hook is how the crew chief
-asks for them.
+asks for them. The same bridge sends the tanker radio-menu calls: request rejoin
+for refueling, ready pre-contact, and abort or finish refueling. A tanker call may name the
+tanker. With no name, DCS takes the call only when exactly one tanker is up.
+Frequency is only a tie-break, because two tankers can be in the same
+area on the same frequency. The named tanker is selected first, then the call
+is sent from the jet's radio with that tanker as the receiver, the same way
+the radio menu sends it. Abort uses
+Abort refuel before contact and Stop refueling once the boom is in contact.
+Say the tanker call on the radio push-to-talk. The crew chief does not answer it.
+On a multiplayer client the Host answers the radio call, and this PC sends the
+DCS menu command to the local DCS. Each PC hears only its own microphone, so
+another pilot's ready pre-contact does not send a command on your jet, and your
+call does not send one on theirs. Once the jet is airborne the crew chief stays
+quiet, including on an air start.
 
 With the crew chief on and **Chief works the DCS ground crew** ticked, a request
 goes to the hook on `127.0.0.1:8769` as one word (`chocks_on`, `chocks_off`,
-`power_on`, `power_off`, `rearm`, `repair`). The hook accepts only that list,
-runs Lua written in the hook itself, and only while you are in an F-16C on the
-ground. Anything received from the network is never executed. The chief says yes
+`power_on`, `power_off`, `rearm`, `repair`, `tanker_rejoin`, `tanker_precontact`,
+`tanker_abort`). A tanker call also carries `cs=` and the tanker callsign. The
+hook accepts only that list, runs Lua written in the hook itself, and sends a
+ground crew request only while you are in an F-16C on the ground. A tanker call
+is sent in the air, and only to the tanker whose callsign matches. Anything received from the network is never executed. The chief says yes
 only after DCS has taken the request.
 
 **Mute the DCS pilot voice** adds ` mute` to that word. For a few seconds the
@@ -122,8 +138,9 @@ the same method VAICOM uses, then puts the previous folder back. The missing
 folder silences the audio. DCS would still show the pilot subtitle and wait for
 that line, which holds up the ground crew reply. While the mute is on, the
 player subtitle is cleared and the wait is cut short, the same way VAICOM
-shortens a disabled player line. The ground crew reply still plays. Untick the
-option to leave the DCS pilot line alone.
+shortens a disabled player line. The ground crew reply still plays. Rearm is different: the window stays open,
+and the pilot line plays after OK. The mute stays on until that window closes,
+then a few seconds longer. Untick the option to leave the DCS pilot line alone.
 
 DCS keeps its radio menu in a separate Lua state from Saved Games hooks. Recent
 DCS versions stop a hook from reaching that state unless `Config\autoexec.cfg`

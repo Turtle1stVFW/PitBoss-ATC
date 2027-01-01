@@ -390,6 +390,57 @@ def main() -> int:
     bad += 0 if ok else 1
     print(f"{'ok  ' if ok else 'FAIL'} inject cleared")
 
+    show("map checkbox falls back to Opus")
+    import runway_position
+
+    stuck = dict(CFG)
+    stuck["ownship_from_map"] = True
+    stuck["opus_flight_id"] = 1
+    stuck["opus_user_name"] = "Turtle"
+    caoc_jet = {
+        "id": "dcs-viper",
+        "type": "air",
+        "name": "VIPER 1",
+        "unitCallsign": "VIPER 1",
+        "groupName": "VIPER 1",
+        "objectName": "F-16C_50",
+        "lat": 36.236,
+        "lon": -115.034,
+        "altMeters": 3000,
+        "headingDeg": 210,
+    }
+    real_fetch = atc_phrase.fetch_caoc_radar
+
+    def _fake_radar(_config, max_age_s=5.0, affiliations=False):
+        return {"units": [dict(caoc_jet)]}
+
+    atc_phrase.fetch_caoc_radar = _fake_radar
+    atc_phrase._ownship_miss_until = 0.0
+    try:
+        ll = atc_phrase.ownship_latlon(stuck, callsign="VIPER 1")
+        ok = ll is not None and abs(ll[0] - 36.236) < 1e-6
+        bad += 0 if ok else 1
+        print(f"{'ok  ' if ok else 'FAIL'} stuck map checkbox uses Opus latlon={ll}")
+        status = runway_position.PositionTracker().evaluate(
+            stuck, NELLIS, "21R", callsign="VIPER 1"
+        )
+        reason = str(status.reason or "")
+        ok = "map jet" not in reason.casefold()
+        bad += 0 if ok else 1
+        print(
+            f"{'ok  ' if ok else 'FAIL'} stuck map checkbox position "
+            f"ok={status.ok} reason={reason!r} label={status.own_label!r}"
+        )
+        own = atc_phrase.match_caoc_unit_for_flight(
+            [caoc_jet], callsign="VIPER 1", config=stuck
+        )
+        ok = bool(own) and own.get("id") == "dcs-viper"
+        bad += 0 if ok else 1
+        print(f"{'ok  ' if ok else 'FAIL'} Opus VIPER 1 match id={None if not own else own.get('id')}")
+    finally:
+        atc_phrase.fetch_caoc_radar = real_fetch
+        atc_phrase.clear_ownship_inject()
+
     show("traffic inject")
     map_cfg = dict(CFG)
     map_cfg["ownship_from_map"] = True

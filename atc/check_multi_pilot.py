@@ -1917,6 +1917,77 @@ def test_client_tanker_chat_gap() -> list[str]:
     return fails
 
 
+def test_client_boom_reply_tx() -> list[str]:
+    """A Client-written boom reply TXes on the Host, even with Host LLM off."""
+    fails: list[str] = []
+    spoken: list[str] = []
+
+    def tx(job: dict) -> int:
+        spoken.append(str(job.get("text") or ""))
+        return 0
+
+    server = atc_server.AtcServer(
+        _host_config(), AIRPORTS, lambda: copy.deepcopy(MISSION), transmit_fn=tx
+    )
+    hello = server.hello(
+        {
+            "opus_flight_id": 11,
+            "opus_seat": 1,
+            "callsign_override": "WILD 6",
+            "radio_fresh": False,
+        }
+    )
+    sess = server.get_session(hello["session_id"])
+    if sess is None:
+        return ["hello did not create a session"]
+    reply = "Ha — sandwiches and a bad movie. What's your go-to snack, sir?"
+    sess.local_state = {
+        "tanker_overlay": True,
+        "tanker_callsign": "TEXACO 1",
+        "tanker_freq_mhz": 317.5,
+        "tanker_chat": {
+            "session": True,
+            "awaiting": "react",
+            "choices": [],
+            "opener": "What do you usually eat on a long tanker hop?",
+        },
+    }
+    played = server.handle_intent(
+        sess,
+        {
+            "intent": "tanker_chat_reply",
+            "kind": "request",
+            "transcript": "What do you usually eat on a long tanker hop?",
+            "normalized": "what do you usually eat on a long tanker hop",
+            "radio_fresh": False,
+            "boom_text": reply,
+            "boom_state": {
+                "tanker_chat": {
+                    "session": True,
+                    "awaiting": "react",
+                    "choices": [],
+                    "opener": reply,
+                    "source": "ollama",
+                    "turns": 1,
+                },
+                "tanker_chat_history": [
+                    {"role": "pilot", "text": "lunch?"},
+                    {"role": "boom", "text": reply},
+                ],
+            },
+        },
+    )
+    got = str(played.get("text") or "")
+    if reply not in got:
+        fails.append(f"client boom reply should TX, got {played}")
+    if any("I'll take the regular" in line or "Depends on the day" in line for line in spoken):
+        fails.append(f"host must not replace a client boom reply, spoken={spoken}")
+    row = (sess.local_state or {}).get("tanker_chat") or {}
+    if row.get("source") != "ollama" or row.get("awaiting") != "react":
+        fails.append(f"host should keep the client boom-chat state, got {row}")
+    return fails
+
+
 def test_voice_tanker_chat_updates_flow_state() -> list[str]:
     """Voice start/stop must land on the seat flow_state Fly paints from."""
     fails: list[str] = []
@@ -2594,6 +2665,7 @@ def main() -> int:
         test_secret_redaction_and_session_tts_cap,
         test_client_auto_play_from_watch,
         test_client_tanker_chat_gap,
+        test_client_boom_reply_tx,
         test_voice_tanker_chat_updates_flow_state,
         test_flight_match_prefers_caller_then_lead,
         test_dope_and_rangeback_use_requestor,

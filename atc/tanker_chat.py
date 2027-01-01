@@ -37,6 +37,7 @@ import tanker_chat_library as chat_lib
 _STATE_KEY = "tanker_chat"
 _LAST_KEY = "tanker_chat_last_id"
 _RECENT_KEY = "tanker_chat_recent"
+_DECK_KEY = "tanker_chat_deck"
 _HISTORY_KEY = "tanker_chat_history"
 _GREETED_KEY = "tanker_chat_greeted"
 _GREET_ID = "hello_sir"
@@ -191,12 +192,21 @@ _DEFAULT_REACT_REPLIES = (
     "True enough. Hang in there.",
     "Fair enough, sir.",
     "That tracks.",
+    "Copy that. Quiet jet is a happy jet.",
+    "Ha. I'll take that as a yes, sir.",
+    "Roger. Still sitting pretty back here.",
+    "Yeah, that's the boom-pod view of it.",
 )
 
 _QUESTION_FALLBACK = (
-    "Ha — good question. What's your usual?",
-    "Depends on the day. What do you get?",
-    "I'll take the regular. You?",
+    "Ha — I'd have to think on that. What's your take, sir?",
+    "Depends who you ask in the squadron. What do you usually do?",
+    "Fair question. I'd go with whatever keeps the day simple. You?",
+    "That's a good one. I'd rather hear your answer first, sir.",
+    "Honestly, it changes with the week. What about you?",
+    "Ha. I'd pick the boring option and call it wisdom. What's yours?",
+    "You're asking the person who lives in a boom pod. What's your call?",
+    "I'd keep it simple. Same for you, or do you mix it up?",
 )
 
 _QUESTION_CUES = {
@@ -360,6 +370,7 @@ def end_chat(state: dict[str, Any] | None) -> None:
         state.pop(_GUARD_UNTIL_KEY, None)
         state.pop(_LAST_SPOKE_KEY, None)
         state.pop(_LLM_NOTE_KEY, None)
+        state.pop(_DECK_KEY, None)
 
 
 def last_llm_error() -> str:
@@ -971,21 +982,10 @@ def line_is_repeat(state: dict[str, Any] | None, text: str) -> bool:
     for prev in said:
         if len(prev) < 10 or len(fp) < 10:
             continue
-        if fp in prev or prev in fp:
-            return True
-    words = _content_words(blob)
-    if len(words) < 3:
-        return False
-    if not isinstance(state, dict):
-        return False
-    for row in state.get(_HISTORY_KEY) or []:
-        if not isinstance(row, dict) or str(row.get("role") or "") != "boom":
-            continue
-        prev_w = _content_words(str(row.get("text") or ""))
-        if len(prev_w) < 3:
-            continue
-        overlap = len(words & prev_w) / float(min(len(words), len(prev_w)))
-        if overlap >= 0.65:
+        # Near-copies only. An on-topic follow-up shares words with the last
+        # question and must still be allowed through.
+        shorter, longer = (fp, prev) if len(fp) <= len(prev) else (prev, fp)
+        if shorter in longer and len(shorter) / float(len(longer)) >= 0.86:
             return True
     return False
 
@@ -2090,7 +2090,7 @@ def list_ollama_models(config: dict[str, Any] | None = None) -> list[str]:
         return []
     base = _ollama_base_url(cfg)
     try:
-        with urllib.request.urlopen(f"{base}/api/tags", timeout=0.8) as resp:
+        with urllib.request.urlopen(f"{base}/api/tags", timeout=2.0) as resp:
             raw = resp.read().decode("utf-8", errors="replace")
         data = json.loads(raw) if raw else {}
     except Exception:
@@ -2654,16 +2654,11 @@ def _pick_library(avoid: list[str], thread_id: str | None) -> dict[str, Any]:
     return copy.deepcopy(random.choice(pool))
 
 
-def _pick_library_for_state(
-    state: dict[str, Any], avoid: list[str], thread_id: str | None
-) -> dict[str, Any]:
-    """Library fallback that skips used topics and lines already spoken."""
-    node = _pick_library(avoid, thread_id)
-    if thread_id:
-        return node
+def _library_pool(state: dict[str, Any], avoid: list[str]) -> list[dict[str, Any]]:
+    """Unused library bits that are not a repeat of this session."""
     banned = exhausted_topics(state)
     skip = set(avoid)
-    pool = []
+    pool: list[dict[str, Any]] = []
     for t in chat_lib.THREADS:
         tid = str(t.get("id") or "")
         if tid in skip:
@@ -2679,9 +2674,68 @@ def _pick_library_for_state(
         if line_is_repeat(state, opener):
             continue
         pool.append(t)
+    return pool
+
+
+def _mix_library_kind(
+    pool: list[dict[str, Any]], state: dict[str, Any]
+) -> list[dict[str, Any]]:
+    """Keep A/B polls from stacking. Mix in a riff or open question."""
+    last = chat_lib.thread_by_id(str(state.get(_LAST_KEY) or ""))
+    last_kind = str((last or {}).get("kind") or "")
+    if last_kind != "ab":
+        return pool
+    mixed = [t for t in pool if str(t.get("kind") or "") != "ab"]
+    return mixed or pool
+
+
+def _draw_library_deck(
+    state: dict[str, Any],
+    pool: list[dict[str, Any]],
+    *,
+    prefer_ids: set[str] | None = None,
+) -> dict[str, Any]:
+    """Deal from a shuffled deck so the library walks the list before repeating."""
+    by_id = {str(t.get("id") or ""): t for t in pool if str(t.get("id") or "")}
+    deck = [
+        str(tid)
+        for tid in (state.get(_DECK_KEY) or [])
+        if str(tid) in by_id
+    ]
+    missing = [tid for tid in by_id if tid not in deck]
+    if missing:
+        random.shuffle(missing)
+        deck.extend(missing)
+    if not deck:
+        deck = list(by_id)
+        random.shuffle(deck)
+    pick_at = 0
+    if prefer_ids:
+        for i, tid in enumerate(deck):
+            if tid in prefer_ids:
+                pick_at = i
+                break
+    tid = deck.pop(pick_at)
+    state[_DECK_KEY] = deck
+    return copy.deepcopy(by_id[tid])
+
+
+def _pick_library_for_state(
+    state: dict[str, Any], avoid: list[str], thread_id: str | None
+) -> dict[str, Any]:
+    """Library fallback that skips used topics and lines already spoken."""
+    if thread_id:
+        return _pick_library(avoid, thread_id)
+    pool = _library_pool(state, avoid)
     if not pool:
-        return node
-    return copy.deepcopy(random.choice(pool))
+        return _pick_library(avoid, None)
+    mixed = _mix_library_kind(pool, state)
+    prefer = (
+        {str(t.get("id") or "") for t in mixed}
+        if mixed is not pool
+        else None
+    )
+    return _draw_library_deck(state, pool, prefer_ids=prefer)
 
 
 def _apply_open_bit(
@@ -2957,11 +3011,14 @@ def answer_chat(
         state[_STATE_KEY]["break_s"] = wait
         return reply
 
-    # Keep the same bit open while the pilot is still talking — including
-    # after an Ollama miss. Closing here is what produced "no matching reply".
+    # Live Ollama can keep the same bit going. A canned library fallback
+    # answers once or twice, then rotates — otherwise Texaco loops the same
+    # two or three lines for the rest of the track.
     if freeform:
         nxt = turns + 1
-        if nxt < _MAX_FREEFORM_TURNS or chatty:
+        keep_live = used_live and (nxt < _MAX_FREEFORM_TURNS or chatty)
+        keep_library = (not used_live) and nxt < 2
+        if keep_live or keep_library:
             _keep_react_open(
                 state,
                 opener=reply or opener,

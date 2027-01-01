@@ -1310,7 +1310,7 @@ class MissionPlanner(tk.Tk):
             tmpl = str(step.get("template") or "")
             handoff = ""
             if tmpl == "bj_range_exit":
-                handoff = "  →  Nellis Control (leaving the range)"
+                handoff = "  →  Nellis Control (say off station)"
             elif tmpl == "control_handoff":
                 handoff = (
                     "  →  Approach "
@@ -2092,13 +2092,20 @@ class MissionPlanner(tk.Tk):
             return None
         if self._tanker_chat_inflight():
             return None
-        self._mark_tanker_chat_inflight()
         engine = self._live_engine()
+        llm_on = False
+        try:
+            import tanker_chat as tanker_chat_mod
+
+            llm_on = tanker_chat_mod.resolve_llm_provider(engine.config) is not None
+        except Exception:
+            llm_on = False
+        self._mark_tanker_chat_inflight(45.0 if llm_on else 4.0)
         payload: dict[str, Any] = {"continue": continue_session, "auto": True}
         try:
             import tanker_chat as tanker_chat_mod
 
-            if tanker_chat_mod.resolve_llm_provider(engine.config) is not None:
+            if llm_on:
                 generated = voice_engine.resolve_tanker_chat(
                     engine, continue_session=continue_session, transmit=False
                 )
@@ -2519,6 +2526,9 @@ class MissionPlanner(tk.Tk):
                 wait = ""
             if wait:
                 return "", wait
+            # Range work can still be going after the jet is near the exit
+            # gate. Blackjack hands off when the pilot says off station.
+            return "", "say off station when range work is complete"
 
         # NATCF → Approach: after check-in, while still inbound to the exit fix.
         if tmpl == "control_handoff":
@@ -2726,7 +2736,7 @@ class MissionPlanner(tk.Tk):
             tag = ""
             try:
                 bits: list[str] = []
-                if atc_phrase.ownship_from_map_enabled(self.config_data):
+                if atc_phrase.read_ownship_inject(config=self.config_data):
                     bits.append("MAP")
                 if atc_phrase.read_weather_inject():
                     bits.append("WX")
@@ -3910,9 +3920,34 @@ class MissionPlanner(tk.Tk):
                 self._chief_player,
                 ground=ground_crew_link.GroundCrewLink(),
             )
+        self._crew_chief.tanker_lookup = self._crew_chief_tanker
         # Lets the local button URLs (/crewchief/skip …) reach him.
         self.engine.crew_chief = self._crew_chief
         return self._crew_chief
+
+    def _send_local_tanker_radio(
+        self, match: voice_intent.Match, result: dict[str, Any] | None
+    ) -> None:
+        """Client radio call: the Host answers, this PC talks to DCS."""
+        try:
+            voice_engine.send_local_tanker_radio(match, result, self.config_data)
+        except Exception:  # noqa: BLE001
+            pass
+
+    def _crew_chief_tanker(self) -> tuple[str, float | None]:
+        """Assigned tanker callsign and frequency, for a tanker radio call."""
+        state = getattr(self.engine, "state", None) or {}
+        callsign = str(state.get("tanker_callsign") or "")
+        freq = None
+        try:
+            raw = state.get("tanker_freq_mhz")
+            if raw is not None:
+                freq = float(raw)
+        except (TypeError, ValueError):
+            freq = None
+        if freq is not None and freq <= 0:
+            freq = None
+        return callsign, freq
 
     def _read_crew_chief_form(self) -> None:
         """Setup → Controls crew chief fields → config_data."""
@@ -4380,7 +4415,24 @@ class MissionPlanner(tk.Tk):
         def work() -> None:
             try:
                 if self._atc_role() == "client" and self._atc_client is not None:
-                    result = self._atc_client.post_intent(match, from_ptt=True)
+                    boom_text = ""
+                    boom_state = None
+                    if voice_engine.is_tanker_chat_intent(match.intent):
+                        composed = voice_engine.compose_client_tanker_chat(
+                            self._live_engine(), match
+                        )
+                        boom_text = str((composed or {}).get("text") or "").strip()
+                        if boom_text:
+                            boom_state = voice_engine.snapshot_tanker_chat_state(
+                                getattr(self._live_engine(), "state", None)
+                            )
+                    result = self._atc_client.post_intent(
+                        match,
+                        from_ptt=True,
+                        boom_text=boom_text,
+                        boom_state=boom_state,
+                    )
+                    self._send_local_tanker_radio(match, result)
                 else:
                     engine = self._live_engine()
                     result = voice_engine.execute_intent(match, engine, from_ptt=True)
@@ -12448,7 +12500,7 @@ class MissionPlanner(tk.Tk):
                     ("bullet", "4. Plan Flight — New… (base flow + optional Opus), or Load / Save mission."),
                     ("bullet", "5. Fly — use Play and Advance through the sortie (or Stream Deck later)."),
                     ("heading", "Rehearse without DCS"),
-                    ("body", "Fly → Show details → “Test: map is my jet” (or Setup → Advanced → Map is my jet…) uses the local map as your aircraft instead of Opus. Drag or Play on the map; talk on the Fly tab. Tankers still come from CAOC."),
+                    ("body", "Fly → Show details → “Test: map is my jet” (or Setup → Advanced → Map is my jet…) uses the local map as your aircraft instead of Opus while the tester is publishing a jet. If the map is idle, Fly uses the Opus CAOC jet. Drag or Play on the map; talk on the Fly tab. Tankers still come from CAOC."),
                     ("heading", "Voice quality"),
                     ("body", "Windows voices work with zero setup (robotic)."),
                     ("body", "Google Cloud TTS is optional and sounds much more natural — see the Google topic."),
@@ -12621,6 +12673,7 @@ class MissionPlanner(tk.Tk):
                     ("bullet", "• Run the checks in your own order if you like — open any check by saying its first call. The start check is skipped on a hot start."),
                     ("bullet", "• Any time: “Chief.” · “How are you doing, chief?” · “Say again.” · “Disregard.” · “Skip that.” · “Am I clear for run-up?”"),
                     ("bullet", "• Ground crew, any time: “Place the chocks.” · “Pull the chocks.” · “Ground power on.” · “Ground power off.” · “Open the rearm and refuel menu.” · “Request repair.” He says yes once DCS has taken it. Needs “Chief works the DCS ground crew” and the bridge allowed at install. “Mute the DCS pilot voice” hides the in-game pilot line and its subtitle for that request."),
+                    ("bullet", "• Tanker radio, on the radio push-to-talk and the tanker frequency: “Request rejoin.” · “Ready pre-contact.” · “Abort.” · “Cancel refueling.” · “I'm done.” · “Thanks for the fuel.” PitBoss sends that DCS menu call to the tanker you named, the tanker already assigned, or the only tanker that is up. Abort, cancel, disconnect, done, and thanks for the fuel all release the tanker for the next jet. Say the number when two tankers share a frequency. The crew chief does not answer these calls, and he stays quiet once the jet is airborne. Another pilot's call does not send a command on your jet."),
                     ("bullet", "• Skip moves past whatever he is waiting for. Reset goes back to the comms check. Stream Deck: http://127.0.0.1:8765/crewchief/skip , /crewchief/reset and /crewchief/ground?cmd=chocks_on (also chocks_off, power_on, power_off, rearm, repair)."),
                     ("bullet", "• The jet's INTERCOM knob sets his volume, on top of the Setup slider. Knob at zero is silence."),
                     ("heading", "Battery off"),
@@ -14110,7 +14163,7 @@ class MissionPlanner(tk.Tk):
         ttk.Label(boom_inner, text="Tanker boom chat", style="Header.TLabel").pack(anchor="w")
         tk.Label(
             boom_inner,
-            text="Texaco small-talk after rejoin. Optional LLM — Off uses the library. Ollama needs a local server (ollama serve) + pulled model; join/rejoin work without it.",
+            text="Texaco small-talk after rejoin. Optional LLM — Off uses the library. Ollama needs a local server (ollama serve) + pulled model on this PC; the Host only transmits the line. Join/rejoin work without it.",
             bg=C_PANEL,
             fg=C_MUTED,
             font=("Segoe UI", 8),

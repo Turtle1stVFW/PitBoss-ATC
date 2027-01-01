@@ -61,6 +61,7 @@ CASES = [
     ("Bandsaw, Fleece 1, checking out, contact Blackjack", "bandsaw", "flight", True, "bandsaw_check_out"),
     # Fatness range net — short check-in, playtime checkout, not Blackjack.
     ("Fatness 64, Fleece 1", "fatness_64", "flight", True, "fatness_check_in"),
+    ("Fatness 64, Fleece 1, give me the winds", "fatness_64", "flight", True, "request_winds"),
     ("Fatness 64, Fleece 1, request clearance on", "fatness_64", "flight", True, "fatness_check_in"),
     ("Fatness sixty three, Fleece 1, checking in", "fatness_63", "flight", True, "fatness_check_in"),
     ("Fatness six four, Fleece 1", "fatness_64", "flight", True, "fatness_check_in"),
@@ -164,10 +165,26 @@ CASES = [
     ("Texaco, Fleece 1, request reform", "tanker", "flight", True, "tanker_check_in"),
     ("Texaco 1, Fleece 1, left observation", "tanker", "flight", True, "tanker_astern"),
     ("Texaco, Fleece 1, astern", "tanker", "flight", True, "tanker_astern"),
+    ("request rejoin", "tanker", "flight", True, "tanker_check_in"),
+    ("ready pre-contact", "tanker", "flight", True, "tanker_astern"),
+    ("Texaco 1-1, ready pre-contact", "tanker", "flight", True, "tanker_astern"),
+    ("ready pre-contact", "blackjack", "flight", False, None),
     ("Texaco, Fleece 1, contact", "tanker", "flight", True, "tanker_contact"),
     ("Texaco, Fleece 1, disconnect", "tanker", "flight", True, "tanker_disconnect"),
+    ("abort", "tanker", "flight", True, "tanker_disconnect"),
+    ("cancel my refuel", "tanker", "flight", True, "tanker_disconnect"),
+    ("cancel refueling", "tanker", "flight", True, "tanker_disconnect"),
+    ("stop refueling", "tanker", "flight", True, "tanker_disconnect"),
+    ("abort", "blackjack", "flight", False, None),
     ("Texaco, Fleece 1, request departure", "tanker", "flight", True, "tanker_depart"),
     ("Texaco 5, going exit high, thanks for the fuel", "tanker", "flight", True, "tanker_depart"),
+    ("I'm done", "tanker", "flight", True, "tanker_depart"),
+    ("I'm exiting", "tanker", "flight", True, "tanker_depart"),
+    ("exiting", "tanker", "flight", True, "tanker_depart"),
+    ("finished", "tanker", "flight", True, "tanker_depart"),
+    ("fuel complete", "tanker", "flight", True, "tanker_depart"),
+    ("thanks for the fuel", "tanker", "flight", True, "tanker_depart"),
+    ("stop talking", "tanker", "flight", True, "tanker_chat_stop"),
     ("Hey boom, how you doing?", "tanker", "flight", True, "tanker_chat_start"),
     ("Talk later", "tanker", "flight", True, "tanker_chat_stop"),
     ("Texaco, Fleece 1, how's it going", "tanker", "flight", True, "tanker_chat_start"),
@@ -5518,6 +5535,42 @@ def extras() -> int:
         else:
             print(f"tanker chat library — {lib_n} unique bits (A/B + riff + open)")
 
+        st_deck = {tanker_chat_mod._GREETED_KEY: True}
+        deck_ids: list[str] = []
+        deck_kinds: list[str] = []
+        ab_runs = 0
+        longest_ab = 0
+        for _ in range(24):
+            tanker_chat_mod.start_chat(
+                st_deck,
+                "Fleece 1",
+                {"callsign": "TEXACO 1"},
+                config={"tanker_chat_llm": "off"},
+            )
+            row = st_deck.get("tanker_chat") or {}
+            deck_ids.append(str(row.get("id") or ""))
+            kind = str(row.get("kind") or "")
+            deck_kinds.append(kind)
+            if kind == "ab":
+                ab_runs += 1
+                longest_ab = max(longest_ab, ab_runs)
+            else:
+                ab_runs = 0
+            tanker_chat_mod.schedule_next_question(st_deck, llm=False)
+        if (
+            len(set(deck_ids)) != len(deck_ids)
+            or longest_ab > 3
+            or "riff" not in deck_kinds
+            or "open" not in deck_kinds
+        ):
+            print(
+                f"  FAIL tanker library deck: unique={len(set(deck_ids))} "
+                f"n={len(deck_ids)} longest_ab={longest_ab} kinds={deck_kinds}"
+            )
+            bad += 1
+        else:
+            print("tanker chat library — shuffled deck, no repeats, A/B polls mixed")
+
         st_riff = {}
         riff_open = tanker_chat_mod.start_chat(
             st_riff, "Fleece 1", {"callsign": "TEXACO 1"}, thread_id="desert_glow"
@@ -5593,6 +5646,24 @@ def extras() -> int:
             runways=RUNWAYS,
             tanker_chat_session=True,
         )
+        cancel_during_chat = voice_intent.evaluate(
+            "cancel my refuel",
+            channel="tanker",
+            phase="flight",
+            callsign=CALLSIGN,
+            runways=RUNWAYS,
+            tanker_chat_session=True,
+            tanker_chat_awaiting_react=True,
+        )
+        done_during_chat = voice_intent.evaluate(
+            "I'm exiting",
+            channel="tanker",
+            phase="flight",
+            callsign=CALLSIGN,
+            runways=RUNWAYS,
+            tanker_chat_session=True,
+            tanker_chat_awaiting_react=True,
+        )
         if (
             not session_only.fired
             or session_only.match.intent != "tanker_chat_reply"
@@ -5600,11 +5671,16 @@ def extras() -> int:
             or not leaked_ops.fired
             or leaked_ops.match.intent != "ops_request_words"
             or leaked_c2.fired
+            or not cancel_during_chat.fired
+            or cancel_during_chat.match.intent != "tanker_disconnect"
+            or not done_during_chat.fired
+            or done_during_chat.match.intent != "tanker_depart"
         ):
             print(
                 f"  FAIL tanker chat session-only reply: "
                 f"session={session_only.describe()} none={no_session.describe()} "
-                f"ops={leaked_ops.describe()} c2={leaked_c2.describe()}"
+                f"ops={leaked_ops.describe()} c2={leaked_c2.describe()} "
+                f"cancel={cancel_during_chat.describe()} done={done_during_chat.describe()}"
             )
             bad += 1
         else:
@@ -6199,6 +6275,58 @@ def extras() -> int:
             bad += 1
         else:
             print("tanker chat — follow-up after closed bit; pizza/In-N-Out cooldown")
+
+        st_loop = {tanker_chat_mod._GREETED_KEY: True}
+        tanker_chat_mod.start_chat(
+            st_loop, "Fleece 1", {"callsign": "TEXACO 1"}, thread_id="pizza"
+        )
+        first_canned = tanker_chat_mod.answer_chat(
+            st_loop,
+            "Fleece 1",
+            {"callsign": "TEXACO 1"},
+            transcript="What do you guys actually eat for lunch?",
+            config={"tanker_chat_llm": "off"},
+        )
+        second_canned = tanker_chat_mod.answer_chat(
+            st_loop,
+            "Fleece 1",
+            {"callsign": "TEXACO 1"},
+            transcript="Depends on the day, what about you?",
+            config={"tanker_chat_llm": "off"},
+        )
+        loop_row = st_loop.get("tanker_chat") or {}
+        old_fallbacks = {
+            "Ha — good question. What's your usual?",
+            "Depends on the day. What do you get?",
+            "I'll take the regular. You?",
+        }
+        topical = tanker_chat_mod.line_is_repeat(
+            {
+                "tanker_chat_history": [
+                    {
+                        "role": "boom",
+                        "text": "What do you usually eat on a long tanker hop?",
+                    }
+                ]
+            },
+            "We usually have sandwiches. What's your go-to snack on a long hop?",
+        )
+        if (
+            not first_canned
+            or not second_canned
+            or first_canned == second_canned
+            or first_canned in old_fallbacks
+            or second_canned in old_fallbacks
+            or loop_row.get("awaiting") == "react"
+            or topical
+        ):
+            print(
+                f"  FAIL tanker library fallback loop: first={first_canned!r} "
+                f"second={second_canned!r} state={loop_row} topical={topical}"
+            )
+            bad += 1
+        else:
+            print("tanker chat library — canned replies rotate instead of looping")
 
         st_rep = {tanker_chat_mod._GREETED_KEY: True}
         first_bit = tanker_chat_mod.start_chat(
@@ -10210,7 +10338,7 @@ def fatness_phrases() -> int:
         or         "circle" not in low
         or "pit" not in low
         or "cleared" not in low
-        or "check out" not in low
+        or ("check out" not in low and "checkout" not in low)
         or "score" not in low
         or "report initial" in low
     ):
@@ -10234,6 +10362,32 @@ def fatness_phrases() -> int:
         print("FAIL fatness picture reshuffled on say again")
     else:
         print("fatness picture — stable")
+    import voice_actions
+
+    winds = voice_actions.build_winds_reply(
+        {"icao": "KLSV", "name": "Nellis"},
+        CALLSIGN,
+        wx,
+        channel="fatness_64",
+    )
+    if (
+        "fatness six four" not in winds.lower()
+        or "nellis" in winds.lower()
+        or "two seven zero" not in winds.lower()
+    ):
+        bad += 1
+        print(f"FAIL fatness winds identity — {winds}")
+    else:
+        print(f"fatness winds — {winds}")
+    nellis_winds = voice_actions.build_winds_reply(
+        {"icao": "KLSV", "name": "Nellis"},
+        CALLSIGN,
+        wx,
+        channel="approach",
+    )
+    if "nellis" not in nellis_winds.lower():
+        bad += 1
+        print(f"FAIL approach winds should still say Nellis — {nellis_winds}")
     out = atc_phrase.build_fatness_check_out(CALLSIGN, "fatness_63")
     if "Fatness six three" not in out or "Blackjack" not in out or "range board" not in out:
         bad += 1
