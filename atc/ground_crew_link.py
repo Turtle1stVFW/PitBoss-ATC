@@ -27,6 +27,7 @@ import argparse
 import itertools
 import json
 import os
+import re
 import socket
 import sys
 import threading
@@ -52,8 +53,14 @@ VERBS = (
     "power_off",
     "rearm",
     "repair",
+    "tanker_rejoin",
+    "tanker_precontact",
+    "tanker_abort",
 )
-# The ones that ask the ground crew for something.
+# Tanker radio-menu calls. A callsign picks the tanker when several share a frequency.
+# With no callsign, DCS uses the tanker only when exactly one is present.
+TANKER_VERBS = ("tanker_rejoin", "tanker_precontact", "tanker_abort")
+# The ones that ask DCS for something.
 COMMANDS = tuple(v for v in VERBS if v != "ping")
 
 LABELS = {
@@ -64,7 +71,15 @@ LABELS = {
     "power_off": "ground power off",
     "rearm": "open the Rearm & Refuel window",
     "repair": "request repair",
+    "tanker_rejoin": "request rejoin for refueling",
+    "tanker_precontact": "ready pre-contact",
+    "tanker_abort": "abort refueling",
 }
+
+
+def tanker_token(callsign: str | None) -> str:
+    """'TEXACO 1' / 'Texaco1' → 'TEXACO1'. Empty when nothing usable was named."""
+    return re.sub(r"[^A-Z0-9]+", "", str(callsign or "").upper())[:16]
 
 REASON_NO_ANSWER = "no_answer"
 REASON_BLOCKED = "blocked"
@@ -84,8 +99,12 @@ REASON_TEXT = {
     "no_panel": "DCS's radio menu was not found, so the request could not be passed on.",
     "no_comm": "The jet's radio menu is not ready yet. Try again in a moment.",
     "airborne": "You are airborne. The ground crew is on the ground.",
-    "no_message": "This DCS version does not have that ground crew request.",
-    "no_api": "This DCS version does not expose that ground crew request.",
+    "no_message": "This DCS version does not have that radio request.",
+    "no_api": "This DCS version does not expose that radio request.",
+    "no_target": "Name the tanker. Several tankers can share a frequency.",
+    "no_tanker": "That tanker was not found on the radio menu.",
+    "no_radio": "The radio could not be set to that tanker. Tune the tanker frequency and try again.",
+    "ambiguous": "More than one tanker matches. Say the tanker callsign.",
     "error": "DCS raised an error: {detail}",
     "unknown_verb": (
         "The DCS script is older than PitBoss. Run Install DCS export… again "
@@ -129,6 +148,9 @@ class Reply:
             if self.ok and not self.reason:
                 return "Connected."
         elif self.ok:
+            who = f" ({self.detail})" if self.verb in TANKER_VERBS and self.detail else ""
+            if self.verb in TANKER_VERBS:
+                return f"Passed to the tanker: {LABELS.get(self.verb, self.verb)}{who}."
             return f"Passed to the DCS ground crew: {LABELS.get(self.verb, self.verb)}."
         template = REASON_TEXT.get(self.reason) or f"DCS refused: {self.reason or 'unknown reason'}."
         return template.format(unit=self.unit or "another aircraft", detail=self.detail or "no detail")
@@ -167,17 +189,34 @@ class GroundCrewLink:
         with self._lock:
             return next(self._ids) % 999_999_999 or 1
 
-    def request(self, verb: str, *, timeout: float | None = None, mute: bool = False) -> Reply:
+    def request(
+        self,
+        verb: str,
+        *,
+        timeout: float | None = None,
+        mute: bool = False,
+        callsign: str | None = None,
+        freq_mhz: float | None = None,
+    ) -> Reply:
         """Send `verb` and wait for the answer. Blocks for at most `timeout`."""
         verb = str(verb or "").strip().casefold()
         if verb not in VERBS:
             return self._keep(Reply(verb=verb, reason="bad_verb"))
+        token = tanker_token(callsign)
         wait = self.timeout if timeout is None else float(timeout)
         ident = self._next_id()
         started = time.monotonic()
         packet = f"{MAGIC} {ident} {verb}"
         if mute and verb != "ping":
             packet += " mute"
+        if verb in TANKER_VERBS and token:
+            packet += f" cs={token}"
+            try:
+                mhz = float(freq_mhz) if freq_mhz is not None else 0.0
+            except (TypeError, ValueError):
+                mhz = 0.0
+            if mhz > 0:
+                packet += f" mhz={mhz:.3f}"
         reply = self._ask(self.port, packet, verb, ident, wait)
         if (
             self.panel_port
@@ -240,6 +279,8 @@ class GroundCrewLink:
         on_reply: Callable[[Reply], None] | None = None,
         *,
         mute: bool = False,
+        callsign: str | None = None,
+        freq_mhz: float | None = None,
     ) -> threading.Thread:
         """
         Send `verb` without blocking the caller.
@@ -250,7 +291,7 @@ class GroundCrewLink:
         """
 
         def work() -> None:
-            reply = self.request(verb, mute=mute)
+            reply = self.request(verb, mute=mute, callsign=callsign, freq_mhz=freq_mhz)
             if on_reply is not None:
                 try:
                     on_reply(reply)
@@ -309,6 +350,8 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         help="hide the DCS pilot radio line for this request",
     )
+    parser.add_argument("--callsign", default="", help="tanker callsign, required for a tanker request")
+    parser.add_argument("--freq", type=float, default=0.0, help="tanker frequency in MHz, used only to break a tie")
     args = parser.parse_args(argv)
     try:
         # A redirected Windows console may not have every character we print.
@@ -317,7 +360,10 @@ def main(argv: list[str] | None = None) -> int:
         pass
 
     reply = GroundCrewLink(port=args.port, timeout=args.timeout).request(
-        args.verb, mute=args.mute_pilot
+        args.verb,
+        mute=args.mute_pilot,
+        callsign=args.callsign,
+        freq_mhz=args.freq or None,
     )
     if args.json:
         print(json.dumps(reply.to_dict(), indent=2))

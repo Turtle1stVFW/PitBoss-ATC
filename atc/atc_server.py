@@ -1062,7 +1062,21 @@ class AtcServer:
         from_ptt = bool(body.get("from_ptt"))
 
         def work(engine: flow_engine.FlowEngine) -> dict[str, Any]:
-            return voice_engine.execute_intent(match, engine, from_ptt=from_ptt)
+            boom_text = " ".join(str(body.get("boom_text") or "").split()).strip()
+            if boom_text and voice_engine.is_tanker_chat_intent(match.intent):
+                snap = body.get("boom_state")
+                if isinstance(snap, dict):
+                    voice_engine.apply_tanker_chat_state(engine.state, snap)
+                elif match.intent == "tanker_chat_stop":
+                    import tanker_chat as tanker_chat_mod
+
+                    tanker_chat_mod.end_chat(engine.state)
+                return voice_engine.speak_tanker_line(
+                    engine, boom_text[:480], record=False
+                )
+            return voice_engine.execute_intent(
+                match, engine, from_ptt=from_ptt, local_dcs=False
+            )
 
         if match.intent == "request_split":
             result = self.split_flight(sess, match, body)

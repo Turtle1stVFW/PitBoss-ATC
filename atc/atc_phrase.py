@@ -8888,6 +8888,7 @@ _json_snap_cache: dict[str, dict[str, Any]] = {}
 _SNAPSHOT_LOCK = threading.Lock()
 _theater_nav_cache: dict[int, list[dict[str, Any]]] = {}
 MAP_OWNSHIP_ID = "map-ownship"
+SEAT_OWNSHIP_ID = "seat-ownship"
 MAP_TRAFFIC_PREFIX = "map-traffic-"
 OWNSHIP_INJECT_MAX_AGE_S = 8.0
 
@@ -9119,6 +9120,45 @@ def merge_ownship_inject(
     out = dict(radar or {})
     out["units"] = units
     out["ownshipInject"] = True
+    return out
+
+
+def merge_seat_ownship(
+    radar: dict[str, Any] | None,
+    config: dict[str, Any] | None = None,
+) -> dict[str, Any] | None:
+    """Host Watch: the flying PC's fix is ownship, not the host CAOC guess."""
+    if not ownship_seat_bound(config):
+        return radar
+    ll = seat_ownship_latlon(config)
+    if ll is None:
+        return radar
+    unit = ownship_inject_unit(
+        _seat_inject_fields(config, ll, callsign_override(config or {}) or None),
+        config,
+    )
+    unit["id"] = SEAT_OWNSHIP_ID
+    seat_alt = (config or {}).get(OWNSHIP_SEAT_ALT_KEY)
+    if seat_alt in (None, ""):
+        unit.pop("altMeters", None)
+    units = [
+        u
+        for u in list((radar or {}).get("units") or [])
+        if isinstance(u, dict) and str(u.get("id") or "") != SEAT_OWNSHIP_ID
+    ]
+    cs = str(unit.get("name") or "").strip()
+    real = match_caoc_unit_for_flight(units, callsign=cs, config=config or {})
+    if real is not None:
+        rid = real.get("id")
+        units = [u for u in units if u.get("id") != rid]
+        if real.get("altMeters") is not None and unit.get("altMeters") in (None, 0.0):
+            unit["altMeters"] = real.get("altMeters")
+        if real.get("headingDeg") is not None:
+            unit["headingDeg"] = real.get("headingDeg")
+    units.insert(0, unit)
+    out = dict(radar or {})
+    out["units"] = units
+    out["ownshipSeat"] = True
     return out
 
 
@@ -10090,6 +10130,7 @@ def fetch_caoc_radar(
         else:
             data = _fetch_caoc_radar_network(config, max_age_s=max_age_s, now=now)
     merged = merge_ownship_inject(data if isinstance(data, dict) else None, config)
+    merged = merge_seat_ownship(merged, config)
     merged = merge_traffic_inject(merged, config)
     return apply_mission_clock_inject(merged)
 
@@ -10815,6 +10856,8 @@ def match_caoc_unit_for_flight(
     for u in air:
         if map_own and str(u.get("id") or "") == MAP_OWNSHIP_ID:
             return u
+        if ownship_seat_bound(config) and str(u.get("id") or "") == SEAT_OWNSHIP_ID:
+            return u
 
     fid = opus.flight_id if opus else configured_opus_flight_id(config)
     mode3 = (opus.mode3 if opus else None) or None
@@ -11159,8 +11202,8 @@ def ownship_latlon(
             state["ownship_ll"] = [ll[0], ll[1]]
             state["ownship_ll_t"] = time.time()
         return ll
-    if ownship_from_map_enabled(config):
-        return _cached_ll()
+    # Map-is-jet with no published tester sample: use Opus CAOC, same as a
+    # live flight. A stuck checkbox must not hide the jet that is actually up.
 
     if not config:
         return None

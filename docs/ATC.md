@@ -186,7 +186,9 @@ from Google Earth KML and the `calibrated` flag are in `TOOLS.md`.
 ### Map jet (Fly test mode)
 
 **Fly tab → Test: map is my jet** (checked) reads ownship from the local map
-instead of Opus. Uncheck it to go back to CAOC position. **Setup → Map is my
+instead of Opus while the tester is publishing a jet. Uncheck it to go back to
+CAOC position. If the checkbox is left on and the map is not publishing, Fly
+uses the Opus CAOC jet for the selected flight. **Setup → Map is my
 jet…** (or `Open-Route-Tester.cmd`) opens `http://127.0.0.1:8777/tester` and
 turns that checkbox on. The red jet is what Fly treats as you — drag it or
 **Play** along a plotted route. Talk and hear ATC on the **Fly** tab (PTT,
@@ -363,10 +365,11 @@ Calls it understands:
 | "Blackjack / Bandsaw, request tanker" | Track (e.g. *track A R two tree one Victor*) + braw with altitude to the Opus **KC-135 boom** — never KC-130 or KC-135MPRS. Ends with *Frequency change approved.* AAR is a **side trip**: the cursor jumps to Tanker, then when you retune **Blackjack or Bandsaw** (or check back in) it returns to that agency — not the next timeline step. |
 | "Say TACAN" / "say tanker frequency" / "say tanker bullseye" | On-request C2: TACAN, UHF, live bullseye |
 | "Texaco, request rejoin" / "request reform" | Cleared rejoin left, sometimes left observation (tanker does not say *identified*) |
-| Boom / reform small talk | After rejoin, say **how's it going** / **small talk** (or Fly **Texaco starts chat**) to start boom chat — it does not auto-fire. The **first** line is a time-of-day hello (*Good morning, sir*) — later bits are A/B polls, open questions, and riffs. Answer in a word, say anything, or just listen. With Ollama/Gemini/OpenAI on, freeform replies get a **live riff** (not locked to the two buttons). Texaco keeps chatting with short breaks until you **stop talking** / **talk later** / **standing by**, or leave the tanker. LLM falls back to the library if slow. The boom operator is always a woman. |
-| DCS tanker radio | **Ready pre-contact** → DCS *cleared contact* (boom). **Abort refueling** to disconnect. Do not use SRS for those. |
+| Boom / reform small talk | After rejoin, say **how's it going** / **small talk** (or Fly **Texaco starts chat**) to start boom chat — it does not auto-fire. The **first** line is a time-of-day hello (*Good morning, sir*) — later bits are A/B polls, open questions, and riffs. Answer in a word, say anything, or just listen. With Ollama/Gemini/OpenAI on, the flying PC writes the live riff and the Host transmits it. With the LLM off, Texaco deals from a shuffled library of 100 bits, skips recent topics, and mixes polls with riffs so the same question does not come back around. Texaco keeps chatting with short breaks until you **stop talking** / **talk later** / **standing by**, or leave the tanker. LLM falls back to the library if slow. The boom operator is always a woman. |
+| "Request rejoin" / "Texaco 1, request rejoin" | SRS still clears rejoin left. PitBoss also sends DCS **Intent to refuel** from the PC that is flying the jet. On tanker frequency the tanker name is optional when only one tanker is up. |
+| "Ready pre-contact" / "abort" / "cancel refueling" / "I'm done" / "I'm exiting" / "thanks for the fuel" | PitBoss sends the DCS tanker radio call from the flying PC. Abort, cancel, disconnect, done, exiting, and thanks for the fuel all release the tanker. Say the tanker number when two tankers share a frequency. SRS does not speak cleared contact. Another pilot's call does not send a command on your jet. |
 | "Blackjack / Bandsaw, back from the tanker" / "checking in" after AAR | Radar contact, continue — returns to **whichever C2 freq you tuned** (Blackjack or Bandsaw). Full Blackjack/Bandsaw check-in plays **once** per sortie; later check-ins (or mis-heard calls) stay continue / silent |
-| "Blackjack, off station / range complete" | Range checkout → **Nellis Control** East (ch 7) or West (ch 8) immediately. NATCF gives proceed-direct, descent, and the recovery clearance; Control hands to Approach **before** the exit fix |
+| "Blackjack, off station / range complete" | Range checkout → **Nellis Control** East (ch 7) or West (ch 8) immediately. Watch does not auto-handoff just because the jet is near the exit gate — say off station when range work is complete. NATCF gives proceed-direct, descent, and the recovery clearance; Control hands to Approach **before** the exit fix |
 | "Approach, checking in" / "inbound" | Approach assigns recovery from METAR (VMC → VFR recovery + TAC overhead; IFR → instrument + IAF). Prefers RWY 21 |
 | "Request ARCOE / TORYE / STRYK / MINTT / overhead / instrument" | Change the assigned recovery / approach |
 | "Request hold" / "cancel hold" | Spoken hold / continue (simple state) |

@@ -590,6 +590,9 @@ class CrewChief:
         self.ground = ground
         self.ground_enabled = False
         self.mute_dcs_voice = True
+        # Returns (callsign, freq_mhz) for the tanker PitBoss has assigned.
+        self.tanker_lookup: Callable[[], tuple[str, float | None]] | None = None
+        self._heard_raw = ""
         self._ground_replies: queue.SimpleQueue[tuple[Beat, Any]] = queue.SimpleQueue()
         self._ground_pending = 0
         self._ground_ok: bool | None = None
@@ -729,6 +732,9 @@ class CrewChief:
 
     def _in_jet(self) -> bool:
         return bool(self.link is not None and getattr(self.link, "in_jet", False))
+
+    def _airborne(self) -> bool:
+        return bool(self.link is not None and getattr(self.link, "airborne", False))
 
     def _engine_running(self) -> bool:
         cond = self.script.engine_running
@@ -890,11 +896,12 @@ class CrewChief:
         Handle something the pilot said on the intercom.
 
         Returns {"text", "result", "detail"} where result is one of
-        off, no_jet, no_power, empty, unplugged, answered, standby, noted,
-        say_again, ground_sent, ground_failed.
+        off, no_jet, airborne, no_power, empty, unplugged, answered, standby,
+        noted, say_again, ground_sent, ground_failed.
         """
         with self._lock:
             heard = str(text or "").strip()
+            self._heard_raw = heard
             result, detail = self._hear(heard)
             self._heard = heard
             self._heard_result = detail
@@ -912,6 +919,8 @@ class CrewChief:
         self._sync_session()
         if not self._in_jet():
             return "no_jet", "the chief only answers when you are in the F-16C"
+        if self._airborne():
+            return "airborne", "the chief stays quiet once the jet is airborne"
         now = self._clock()
         if not self._intercom_live():
             # He is standing at the jet, so a call for chocks or ground power
@@ -1027,6 +1036,33 @@ class CrewChief:
 
     # -- DCS ground crew ----------------------------------------------------
 
+    def _tanker_target(self) -> tuple[str, float | None]:
+        """Callsign and frequency for a tanker radio call.
+
+        A number the pilot said wins ("Texaco 2"). Otherwise the tanker
+        PitBoss already assigned. A brand with no number is not enough when
+        more than one tanker could answer.
+        """
+        assigned = ""
+        freq: float | None = None
+        if self.tanker_lookup is not None:
+            try:
+                assigned, freq = self.tanker_lookup()
+            except Exception:  # noqa: BLE001
+                assigned, freq = "", None
+        named = ""
+        try:
+            import tanker as tanker_mod
+
+            named = tanker_mod.extract_tanker_name(self._heard_raw) or ""
+        except Exception:  # noqa: BLE001
+            named = ""
+        if named and any(ch.isdigit() for ch in named):
+            return named, freq
+        if assigned:
+            return str(assigned), freq
+        return named, freq
+
     def _ground(self, beat: Beat) -> tuple[str, str]:
         """
         Pass a request on to DCS's ground crew.
@@ -1040,11 +1076,21 @@ class CrewChief:
             self._ground_result(False, f"{label}: {why}")
             return "ground_failed", self._ground_note
         replies = self._ground_replies
+        callsign = ""
+        freq_mhz = None
+        if beat.command in ground_crew_link.TANKER_VERBS:
+            callsign, freq_mhz = self._tanker_target()
+            if not ground_crew_link.tanker_token(callsign):
+                why = "name the tanker, or get a tanker assigned first"
+                self._ground_result(False, f"{label}: {why}")
+                return "ground_failed", self._ground_note
         try:
             self.ground.send(
                 beat.command,
                 lambda reply, beat=beat: replies.put((beat, reply)),
                 mute=self.mute_dcs_voice,
+                callsign=callsign or None,
+                freq_mhz=freq_mhz,
             )
         except Exception as exc:  # noqa: BLE001
             self._ground_result(False, f"{label}: could not reach DCS ({type(exc).__name__}: {exc})")
@@ -1067,7 +1113,8 @@ class CrewChief:
             self._ground_pending = max(0, self._ground_pending - 1)
             label = beat.title or beat.id
             if getattr(reply, "ok", False):
-                self._ground_result(True, f"{label}: passed to the DCS ground crew")
+                who = "the tanker" if beat.command in ground_crew_link.TANKER_VERBS else "the DCS ground crew"
+                self._ground_result(True, f"{label}: passed to {who}")
                 self._note(f"Ground crew: {label}", log=f"Ground crew {beat.command}: ok")
                 # Unplugged or no battery: he answers from the ramp, not the headset.
                 outside = self._finished or not self._intercom_live()
@@ -1225,6 +1272,8 @@ class CrewChief:
             self._set_gain()
             self._drain_ground()
             if not self._in_jet():
+                return
+            if self._airborne():
                 return
             reset = self.script.reset_when
             if reset is not None and self._progressed and reset.test(self._get):

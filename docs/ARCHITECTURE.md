@@ -126,7 +126,7 @@ flowchart LR
 
 Everything in this diagram stays on the pilot's PC. There is no path from it to `FlowEngine.emit_radio`, ExternalAudio, the Host (`AtcClient`) or the DCS server, in either direction, and it behaves the same in solo, Host and Client roles.
 
-- **Cockpit feed.** The Lua script runs in the DCS client's export environment, reads `GetDevice(0):get_argument_value(n)` for the 45 arguments in `CC.ARGS`, and sends changes at about 10 Hz with a full set every second. It sends values only while the aircraft is `F-16C_50`. `CockpitLink` keeps the latest snapshot, knows whether the feed is fresh, notices a new session (a different aircraft, or mission time going backwards), and can record to and replay from JSONL.
+- **Cockpit feed.** The Lua script runs in the DCS client's export environment, reads `GetDevice(0):get_argument_value(n)` for the 45 arguments in `CC.ARGS`, and sends changes at about 10 Hz with a full set every second. It also sends height above the ground. It sends values only while the aircraft is `F-16C_50`. `CockpitLink` keeps the latest snapshot, knows whether the feed is fresh, notices a new session (a different aircraft, or mission time going backwards), and can record to and replay from JSONL. Once the jet is more than 15 m above the ground the crew chief stays quiet.
 - **Intercom route.** `VoiceController` has two PTT routes, and the first PTT pressed owns the utterance. An intercom utterance is transcribed with the crew chief's Whisper prompt and handed to `on_intercom`. It returns before the frequency gate and never reaches `voice_intent.evaluate`, the readback state or the Host. A button bound to both routes is treated as the intercom. The mic and model start when either voice control or the crew chief is enabled.
 - **Script.** `f16c.json` is data: named arguments, named conditions (thresholds on arguments, with `all` / `any`), clip pools with sir / ma'am variants, and steps made of beats. A beat is something the pilot says (`say`, optionally gated by `needs`), something the jet does (`when`, optionally held for `hold` seconds), or a set of movements to call (`calls`). `crew_chief.py` loads and validates it; nothing about the F-16 is in the Python.
 - **Matching.** Phrases are keyword sequences matched with small gaps and per-word fuzziness (shared with `voice_intent`), after a `hear_as` map for what Whisper makes of the jargon. A ground crew request is matched first, and only when every word is heard exactly. After that the current step is preferred, then later steps, then earlier ones, then the other anytime calls, so the pilot can go to any check by saying its opener.
@@ -227,14 +227,14 @@ Everything in this diagram stays on the pilot's PC. There is no path from it to 
 - **`crew_chief.py`** — Script loader and validator, phrase matcher, and the `CrewChief` state machine (steps, beats, standby and auto-answer, movement calls, ground crew requests, reset on a new jet).
 - **`cockpit_link.py`** — UDP listener for the cockpit export: snapshot, freshness, change callbacks, JSONL record / replay, `ARG_LABELS` for the Fly readout. Also a small CLI.
 - **`audio_out.py`** — Output device list, PyAV / `wave` decode with a cache, `waveOut` playback queue with live gain.
-- **`ground_crew_link.py`** — Sends one ground crew verb to the DCS hook and waits for the reply. Also a small CLI (`ping`, `chocks_on`, …).
+- **`ground_crew_link.py`** — Sends one ground crew or tanker verb to the DCS hook and waits for the reply. A tanker verb carries the tanker callsign. Also a small CLI (`ping`, `chocks_on`, …).
 - **`crew_chief/`** — `f16c.json`, `captions.json`, `sounds/`.
 
 ### DCS
 
 - **`dcs/ATC-RadioExport.lua`** — Writes tuned radios to `Saved Games\…\ATC-ExternalAudio\radios.json`.
-- **`dcs/ATC-CockpitExport.lua`** — F-16C cockpit arguments over UDP to `127.0.0.1:8768` for the crew chief.
-- **`dcs/ATC-GroundCrewHook.lua`** — Saved Games hook. Receives a ground crew verb on `127.0.0.1:8769` and asks DCS's radio menu to place or remove chocks, switch ground power, open Rearm & Refuel, or request repair. A trailing `mute` hides the DCS pilot speech folder for a few seconds, clears the player subtitle, cuts the wait for that line short, then restores the folder.
+- **`dcs/ATC-CockpitExport.lua`** — F-16C cockpit arguments and height above the ground over UDP to `127.0.0.1:8768` for the crew chief.
+- **`dcs/ATC-GroundCrewHook.lua`** — Saved Games hook. Receives a ground crew verb on `127.0.0.1:8769` and asks DCS's radio menu to place or remove chocks, switch ground power, open Rearm & Refuel, or request repair. A tanker verb names the tanker; the hook selects that tanker, then sends the call from the jet's radio with that tanker as the receiver. A trailing `mute` hides the DCS pilot speech folder for a few seconds, clears the player subtitle, cuts the wait for that line short, then restores the folder. On a multiplayer client the flying PC sends that tanker verb; the Host only answers the radio call.
 - **`install_dcs_radio_export.py`** — Idempotent install of the export scripts, the ground crew hook, and one hook block in DCS `Export.lua`; upgrades an older block in place. The `autoexec.cfg` permission is a separate step. See [`DCS.md`](DCS.md).
 
 ### Checks

@@ -3,9 +3,9 @@ Local cockpit feed for the virtual crew chief.
 
 `dcs/ATC-CockpitExport.lua` runs inside the pilot's own DCS client and sends the
 F-16C cockpit arguments the chief cares about (switches, lamps, gauges, stick,
-rudder, brakes) to 127.0.0.1 as small UDP JSON packets: changed values at
-~10 Hz plus a full keyframe once a second. This module listens for them and
-keeps the latest value of every argument.
+rudder, brakes) and the height above the ground to 127.0.0.1 as small UDP JSON
+packets: changed values at ~10 Hz plus a full keyframe once a second. This
+module listens for them and keeps the latest value of every argument.
 
 Nothing here talks to the DCS server, SRS, or the PitBoss Host. It is a
 loopback socket on this PC only.
@@ -107,6 +107,7 @@ class CockpitLink:
         self._clock = clock
         self._lock = threading.Lock()
         self._args: dict[int, float] = {}
+        self._agl: float | None = None
         self._unit = ""
         self._model_t = 0.0
         self._received_at: float | None = None
@@ -222,7 +223,13 @@ class CockpitLink:
             if unit != self._unit or restarted:
                 self._session += 1
                 self._args = {}
+                self._agl = None
             self._unit = unit
+            if "agl" in data:
+                try:
+                    self._agl = float(data.get("agl"))
+                except (TypeError, ValueError):
+                    pass
             self._model_t = model_t
             self._received_at = now
             self._packets += 1
@@ -293,6 +300,18 @@ class CockpitLink:
             return False
         limit = STALE_S if self.unit == UNIT else IDLE_STALE_S
         return age <= limit
+
+    @property
+    def agl_m(self) -> float | None:
+        """Height above the ground in metres, or None until the export sends it."""
+        with self._lock:
+            return self._agl
+
+    @property
+    def airborne(self) -> bool:
+        """True once the jet is clearly off the ground."""
+        height = self.agl_m
+        return height is not None and height > 15.0
 
     @property
     def in_jet(self) -> bool:

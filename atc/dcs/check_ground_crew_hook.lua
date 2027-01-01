@@ -31,6 +31,8 @@ end
 -- A stand-in for the Lua state that holds the DCS radio menu
 -- ---------------------------------------------------------------------------
 
+local MissionResourcesDialog_visible = false
+
 local function radio_state()
   local player = {}
   -- Same table the radio state exposes as speech, so a mute wrap of speech.make
@@ -49,6 +51,7 @@ local function radio_state()
       return player
     end,
   }
+  local selected_tanker = ""
   local comm = {
     sendRawMessage = function(self, id, params)
       local dir = common and common.role and common.role.PLAYER and common.role.PLAYER.dir or ""
@@ -61,6 +64,17 @@ local function radio_state()
           built.files and #built.files or 0
         ))
       end
+      local receiver = params and params[1]
+      local owner = type(receiver) == "table" and receiver.getUnit and receiver:getUnit()
+      local heard = owner and owner.getCallsign and owner:getCallsign() or ""
+      if heard ~= "" and heard == selected_tanker then
+        out("CALL radio " .. heard .. " " .. tostring(id))
+        return
+      end
+      if selected_tanker ~= "" or heard ~= "" then
+        out("CALL norecv " .. tostring(id))
+        return
+      end
       out(string.format(
         "CALL raw %s %d %s %s",
         tostring(id),
@@ -72,7 +86,10 @@ local function radio_state()
   }
   local unit = {
     inAir = function()
-      return scenario == "airborne"
+      return scenario == "airborne" or scenario == "two_tankers" or scenario == "one_tanker"
+    end,
+    getCoalition = function()
+      return 2
     end,
   }
   local data = { pUnit = unit, pComm = comm }
@@ -92,6 +109,11 @@ local function radio_state()
         end,
       }
     end,
+    selectCommunicator = function(target)
+      local owner = target and target.getUnit and target:getUnit()
+      selected_tanker = owner and owner.getCallsign and owner:getCallsign() or ""
+      -- The real selectCommunicator returns nothing.
+    end,
   }
   if scenario == "oldpanel" then
     panel.getDataParameter = nil
@@ -101,6 +123,53 @@ local function radio_state()
     wMsgLeaderGroundToggleWheelChocks = 101,
     wMsgLeaderGroundToggleElecPower = 102,
     wMsgLeaderGroundRepair = 103,
+    wMsgLeaderIntentToRefuel = 201,
+    wMsgLeaderReadyPreContact = 202,
+    wMsgLeaderAbortRefueling = 203,
+    wMsgLeaderStopRefueling = 204,
+  }
+
+  local function make_tanker(name, stage)
+    local owner = {
+      getCallsign = function()
+        return name
+      end,
+    }
+    local tanker_comm = {
+      getUnit = function()
+        return owner
+      end,
+      getFrequency = function()
+        return 251000000
+      end,
+      tonumber = function()
+        return name
+      end,
+      sendRawMessage = function(self, id, params)
+        out("CALL wrong " .. name .. " " .. tostring(id))
+      end,
+    }
+    return {
+      getCommunicator = function()
+        return tanker_comm
+      end,
+    }, tanker_comm, stage
+  end
+
+  local texaco1, comm1 = make_tanker("Texaco 1", "Pre-contact")
+  local texaco2, comm2 = make_tanker("Texaco 2", "Contact")
+  -- Both tankers share a frequency. The call still has to leave from the jet.
+  coalition = {
+    service = { TANKER = 4 },
+    getServiceProviders = function()
+      if scenario == "two_tankers" then
+        return { texaco1, texaco2 }
+      end
+      if scenario == "one_tanker" then
+        return { texaco1 }
+      end
+      return {}
+    end,
   }
   if scenario == "nomessage" then
     message.wMsgLeaderGroundToggleWheelChocks = nil
@@ -122,14 +191,36 @@ local function radio_state()
     type = type,
     tostring = tostring,
     error = error,
+    string = string,
+    math = math,
+    table = table,
     common = common,
     package = package,
     RadioCommandDialogsPanel = panel,
+    coalition = coalition,
+    theRadioCommandDialogsPanel = {
+      getDialogFor = function(self, sender)
+        if sender == "Texaco 2" then
+          return { dialogFsm = { state = "Contact" } }
+        end
+        if sender == "Texaco 1" then
+          return { dialogFsm = { state = "Pre-contact" } }
+        end
+        return nil
+      end,
+    },
     Message = message,
     MissionResourcesDialog = {
+      _visible = false,
       onRadioMenuRearm = function()
         local dir = common.role.PLAYER.dir
+        if scenario == "rearm_ok" then
+          MissionResourcesDialog_visible = true
+        end
         out("CALL rearm " .. tostring(dir))
+      end,
+      isVisible = function()
+        return MissionResourcesDialog_visible == true
       end,
     },
     world = world_mod,
@@ -241,8 +332,39 @@ callbacks.onSimulationStart()
 callbacks.onSimulationFrame()
 out("READY")
 local deadline = socket.gettime() + seconds
+local rearm_opened_at = nil
+local rearm_closed = false
+local rearm_restored = false
 while socket.gettime() < deadline do
   callbacks.onSimulationFrame()
+  if scenario == "rearm_ok" and states.server then
+    local dialog = states.server.MissionResourcesDialog
+    if MissionResourcesDialog_visible and rearm_opened_at == nil then
+      rearm_opened_at = socket.gettime()
+    end
+    if rearm_opened_at and not rearm_closed and socket.gettime() >= rearm_opened_at + 4.0 then
+      MissionResourcesDialog_visible = false
+      rearm_closed = true
+      local built = states.server.speech.make({ sender = states.server.world.getPlayer() })
+      out(string.format(
+        "SPEECH %s %s %d",
+        tostring(built.subtitle),
+        tostring(built.duration),
+        built.files and #built.files or 0
+      ))
+      out("CALL rearm ok " .. tostring(common.role.PLAYER.dir))
+    end
+    if rearm_closed and not rearm_restored and socket.gettime() >= rearm_opened_at + 8.0 then
+      rearm_restored = true
+      local built = states.server.speech.make({ sender = states.server.world.getPlayer() })
+      out(string.format(
+        "SPEECH %s %s %d",
+        tostring(built.subtitle),
+        tostring(built.duration),
+        built.files and #built.files or 0
+      ))
+    end
+  end
   socket.sleep(0.005)
 end
 callbacks.onSimulationStop()

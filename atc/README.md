@@ -61,7 +61,7 @@ Every Client request (including the 1 Hz heartbeat) carries **that PC's own fix*
 **Approach check-in is voice / Play only.** After NATCF hands you to Approach, Watch waits for you to call ("with you" / "checking in") before the expect recovery and IAF clearance. The procedure clearance auto-fires ~6s after that check-in *finishes speaking* (not from when TX started) while inbound (≤40 NM of the IAF). **Contact Tower** stays gated at ≤12 NM from the field — voice "continue" uses the same gate. Filed **KRYSS** beats a later intermediate **SHEET** on the same plate.
 
 
-**Tanker boom chat** is written on the flying Client (Ollama on that PC still counts) and transmitted only by the Host, so the two copies cannot talk over each other.
+**Tanker boom chat** is written on the flying Client (Ollama on that PC still counts), including the reply after you talk back, and transmitted only by the Host, so the two copies cannot talk over each other.
 
 **Same Opus flight = one timeline.** Every Client that picks the same Opus flight shares the Host C2 cursor. Dash-1 checking in with Ground (or Play Next) moves dash-3’s Fly tab too. Picture / declare from number 3 work on that shared C2 step — say *Fleece 1* or *Fleece 1-3*. A different Opus flight stays on its own cursor.
 
@@ -384,8 +384,8 @@ Calls it understands:
 | "Blackjack / Bandsaw, request tanker" | Track (e.g. *track A R two tree one Victor*) + braw with altitude to the Opus **KC-135 boom** — never KC-130 or KC-135MPRS. Ends with *Frequency change approved.* Fly **NEXT TX FREQUENCY** is that tanker's UHF (not another published track). AAR is a **side trip**: the cursor jumps to Tanker, then when you retune **Blackjack or Bandsaw** (or check back in) it returns to that agency — not the next timeline step. |
 | "Say TACAN" / "say tanker frequency" / "say tanker bullseye" | On-request C2: TACAN, UHF, live bullseye |
 | "Texaco, request rejoin" / "request reform" | Cleared rejoin left, sometimes left observation (tanker does not say *identified*) |
-| Boom / reform small talk | After rejoin, say **how's it going** / **small talk** (or Fly **Texaco starts chat**) to start boom chat — it does not auto-fire. The **first** line is a time-of-day hello (*Good morning, sir*) — later bits are A/B polls, open questions, and riffs. Answer in a word, say anything, or just listen. With Ollama/Gemini/OpenAI on, freeform replies get a **live riff** (not locked to the two buttons). Texaco keeps chatting with short breaks until you **stop talking** / **talk later** / **standing by**, or leave the tanker. LLM falls back to the library if slow. The boom operator is always a woman. |
-| DCS tanker radio | **Ready pre-contact** → DCS *cleared contact* (boom). **Abort refueling** to disconnect. Do not use SRS for those. |
+| Boom / reform small talk | After rejoin, say **how's it going** / **small talk** (or Fly **Texaco starts chat**) to start boom chat — it does not auto-fire. The **first** line is a time-of-day hello (*Good morning, sir*) — later bits are A/B polls, open questions, and riffs. Answer in a word, say anything, or just listen. With Ollama/Gemini/OpenAI on, the flying PC writes the live riff and the Host transmits it. With the LLM off, Texaco deals from a shuffled library of 100 bits, skips recent topics, and mixes polls with riffs so the same question does not come back around. Texaco keeps chatting with short breaks until you **stop talking** / **talk later** / **standing by**, or leave the tanker. LLM falls back to the library if slow. The boom operator is always a woman. |
+| "Texaco 1, ready pre-contact" / "abort" / "I'm done" | PitBoss sends the DCS tanker radio call to the tanker you named. Abort, cancel, disconnect, done, and thanks for the fuel all release the tanker. Say the number when two tankers share a frequency. |
 | "Blackjack / Bandsaw, back from the tanker" / "checking in" after AAR | Radar contact, continue — returns to **whichever C2 freq you tuned** (Blackjack or Bandsaw). Full Blackjack/Bandsaw check-in plays **once** per sortie; later check-ins (or mis-heard calls) stay continue / silent |
 | "Blackjack, off station / range complete" | Range checkout → **Nellis Control** East (ch 7) or West (ch 8) immediately. NATCF gives proceed-direct, descent, and the recovery clearance, then hands you to Approach around **45 NM** from the field (`control_handoff_nm`) |
 | "Approach, checking in" / "inbound" | Approach assigns recovery from METAR (VMC → VFR recovery + TAC overhead; IFR → instrument + IAF). Prefers RWY 21 |
@@ -669,7 +669,9 @@ DCS refuses, he stays quiet and the strip says why.
 **Mute the DCS pilot voice** is on by default. DCS would otherwise play its own
 pilot line for the request, on top of you and the chief. With it on, that line
 and its subtitle are hidden, the wait for the pilot line is cut short, and the
-ground crew reply still plays. Untick it to leave the DCS pilot line as it is.
+ground crew reply still plays. For rearm, that mute stays on until the Rearm &
+Refuel window is closed, because the pilot line plays after OK. Untick it to
+leave the DCS pilot line as it is.
 
 | You say | What DCS is asked |
 |---------|-------------------|
@@ -701,7 +703,8 @@ will not trigger. **Reset** goes back to the comms check. Stream Deck:
 `http://127.0.0.1:8765/crewchief/skip`, `/crewchief/reset`, `/crewchief/status`.
 
 After “cleared off” he stays quiet on the launch until a new comms check or
-**Reset**. A ground crew request still reaches him. Shutting the jet down (MAIN
+**Reset**. A ground crew request still reaches him. Once the jet is airborne he
+stays quiet, including on an air start. Shutting the jet down (MAIN
 PWR off, engine stopped) or getting into a new jet resets him.
 
 ### Battery off

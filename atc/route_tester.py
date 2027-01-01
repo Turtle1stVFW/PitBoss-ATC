@@ -1195,9 +1195,23 @@ def _reply_for_match(
     if intent == "say_again":
         return sess.last_phrase, sess.last_channel or ch
     if intent == "request_winds":
-        return voice_actions.build_winds_reply(airport, callsign, weather), ch
+        wx = (
+            atc_phrase.range_weather(config, weather)
+            if ch in ("fatness_63", "fatness_64")
+            else weather
+        )
+        return voice_actions.build_winds_reply(
+            airport, callsign, wx, channel=ch
+        ), ch
     if intent == "request_altimeter":
-        return voice_actions.build_altimeter_reply(airport, callsign, weather), ch
+        wx = (
+            atc_phrase.range_weather(config, weather)
+            if ch in ("fatness_63", "fatness_64")
+            else weather
+        )
+        return voice_actions.build_altimeter_reply(
+            airport, callsign, wx, channel=ch
+        ), ch
     tmpl = str(getattr(match, "template", "") or "").strip()
     step = None
     sid = str(getattr(match, "step_id", "") or "").strip()

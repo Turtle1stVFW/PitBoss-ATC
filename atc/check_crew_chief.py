@@ -120,9 +120,19 @@ class FakeGround:
         self.hold = False
         self._held: list[tuple[Any, ground_crew_link.Reply]] = []
 
-    def send(self, verb: str, on_reply: Any = None, *, mute: bool = False) -> None:
+    def send(
+        self,
+        verb: str,
+        on_reply: Any = None,
+        *,
+        mute: bool = False,
+        callsign: str | None = None,
+        freq_mhz: float | None = None,
+    ) -> None:
         self.sent.append(verb)
         self.muted.append(bool(mute))
+        self.callsigns = getattr(self, "callsigns", [])
+        self.callsigns.append(callsign)
         reply = self.answers.get(verb) or ground_crew_link.Reply(verb=verb, ok=True, state="server")
         if self.hold:
             self._held.append((on_reply, reply))
@@ -286,6 +296,11 @@ def check_script(c: Checker) -> None:
     c.ok(not uncaptioned, "every clip has a caption for the Fly tab", uncaptioned)
 
     lua = COCKPIT_LUA.read_text(encoding="utf-8")
+    c.ok(
+        "LoGetAltitudeAboveGroundLevel" in lua and '"agl"' in lua,
+        "the cockpit export sends height above the ground",
+        lua[lua.find("agl") : lua.find("agl") + 40] if "agl" in lua else "missing",
+    )
     block = lua.split("CC.ARGS", 1)[1].split("}", 1)[0]
     exported = {int(n) for n in re.findall(r"^\s*(\d+)\s*,", block, flags=re.M)}
     unsent = sorted(script.used_args() - exported)
@@ -735,6 +750,40 @@ def check_edges(c: Checker) -> None:
     r = jet.say("Chief, how do you hear me?")
     c.ok(r["result"] == "off" and not jet.spoken(), "switched off: nothing heard, nothing said", r)
 
+    # Airborne: the chief stays quiet, even on an air start that never finished the launch.
+    jet = Jet()
+    jet.set(main_pwr=1)
+    jet.link.ingest(
+        {
+            "t": round(jet.model_t, 2),
+            "unit": cockpit_link.UNIT,
+            "seq": jet.seq + 1,
+            "full": 0,
+            "agl": 2400.0,
+            "a": {},
+        }
+    )
+    jet.seq += 1
+    r = jet.say("Nellis ground, Viper one one, taxi")
+    c.ok(
+        r["result"] == "airborne" and not jet.spoken(),
+        "airborne: the chief stays quiet and does not ask to say again",
+        (r, jet.player.clips),
+    )
+    jet.link.ingest(
+        {
+            "t": round(jet.model_t, 2),
+            "unit": cockpit_link.UNIT,
+            "seq": jet.seq + 1,
+            "full": 0,
+            "agl": 2.0,
+            "a": {},
+        }
+    )
+    jet.seq += 1
+    r = jet.say("Nellis ground, Viper one one, taxi")
+    c.ok(r["result"] == "say_again" and jet.spoken(), "back on the ground: an unknown call is answered again", (r, jet.player.clips))
+
     # Not understood -> say again, and no progress.
     jet = Jet()
     jet.set(main_pwr=1)
@@ -881,14 +930,17 @@ def check_feed(c: Checker) -> None:
     link = cockpit_link.CockpitLink(clock=clock)
     seen: list[dict[int, float]] = []
     link.subscribe(seen.append)
-    link.ingest(b'{"t":1.0,"unit":"F-16C_50","seq":1,"full":1,"a":{"510":1,"95":0.36}}')
-    link.ingest('{"t":1.1,"unit":"F-16C_50","seq":2,"full":0,"a":{"95":0.40}}')
+    link.ingest(b'{"t":1.0,"unit":"F-16C_50","seq":1,"full":1,"agl":3.2,"a":{"510":1,"95":0.36}}')
+    link.ingest('{"t":1.1,"unit":"F-16C_50","seq":2,"full":0,"agl":3.2,"a":{"95":0.40}}')
     link.ingest(b"not json")
     c.ok(
         link.in_jet and link.arg(95) == 0.40 and link.arg(510) == 1 and seen[-1] == {95: 0.40},
         "feed packets update the snapshot and report only what changed",
         (link.snapshot(), seen),
     )
+    c.ok(link.agl_m == 3.2 and not link.airborne, "on the ground the feed is not airborne", (link.agl_m, link.airborne))
+    link.ingest('{"t":1.2,"unit":"F-16C_50","seq":3,"full":0,"agl":80.0,"a":{}}')
+    c.ok(link.airborne and link.agl_m == 80.0, "height above the ground marks the jet airborne", (link.agl_m, link.airborne))
     clock.t += cockpit_link.STALE_S + 1
     c.ok(not link.in_jet and not link.fresh, "feed goes stale when DCS stops sending", link.status())
     session = link.session
@@ -910,6 +962,120 @@ def check_feed(c: Checker) -> None:
         play = cockpit_link.CockpitLink(clock=clock)
         cockpit_link.replay(path, play, speed=0)
         c.ok(len(packets) == 2 and play.arg(510) == 0, "a recorded flight replays into the link", (packets, play.snapshot()))
+
+    import voice_engine
+    import voice_intent
+
+    sent: list[tuple[str, str, float | None]] = []
+
+    class _Link:
+        def request(self, verb: str, *, mute: bool = True, callsign: str = "", freq_mhz: float | None = None):
+            sent.append((verb, callsign, freq_mhz))
+            return ground_crew_link.Reply(verb=verb, ok=True, reason="ok", detail=callsign)
+
+    real_link = ground_crew_link.GroundCrewLink
+    ground_crew_link.GroundCrewLink = _Link  # type: ignore[misc, assignment]
+    try:
+        match = voice_intent.Match(
+            intent="tanker_check_in",
+            kind="request",
+            template="",
+            confidence=1.0,
+            slots={},
+            transcript="Texaco 1, request rejoin",
+            normalized="texaco 1 request rejoin",
+        )
+        voice_engine.send_local_tanker_radio(
+            match,
+            {
+                "ok": True,
+                "action": "transmit",
+                "flow_state": {"tanker_callsign": "Texaco 1", "tanker_freq_mhz": 251.0},
+            },
+            {"crew_chief_mute_dcs_voice": True},
+        )
+        blocked = voice_engine.send_local_tanker_radio(
+            match,
+            {"ok": False, "action": "blocked"},
+            {},
+        )
+        depart = voice_intent.Match(
+            intent="tanker_depart",
+            kind="request",
+            template="",
+            confidence=1.0,
+            slots={},
+            transcript="thanks for the fuel",
+            normalized="thanks for the fuel",
+        )
+        voice_engine.send_local_tanker_radio(
+            depart,
+            {
+                "ok": True,
+                "action": "transmit",
+                "flow_state": {"tanker_callsign": "Texaco 1", "tanker_freq_mhz": 251.0},
+            },
+            {"crew_chief_mute_dcs_voice": True},
+        )
+        done = voice_intent.Match(
+            intent="tanker_disconnect",
+            kind="request",
+            template="",
+            confidence=1.0,
+            slots={},
+            transcript="cancel my refuel",
+            normalized="cancel my refuel",
+        )
+        voice_engine.send_local_tanker_radio(
+            done,
+            {
+                "ok": True,
+                "action": "transmit",
+                "flow_state": {"tanker_callsign": "Texaco 1", "tanker_freq_mhz": 251.0},
+            },
+            {"crew_chief_mute_dcs_voice": True},
+        )
+    finally:
+        ground_crew_link.GroundCrewLink = real_link  # type: ignore[misc]
+    c.ok(
+        len(sent) == 3
+        and sent[0][0] == "tanker_rejoin"
+        and "1" in str(sent[0][1])
+        and sent[0][2] == 251.0
+        and sent[1][0] == "tanker_abort"
+        and sent[2][0] == "tanker_abort"
+        and blocked is None,
+        "a client radio call sends the DCS tanker command from this PC",
+        (sent, blocked),
+    )
+
+    sent.clear()
+    ground_crew_link.GroundCrewLink = _Link  # type: ignore[misc, assignment]
+    try:
+        class _Engine:
+            state = {"tanker_callsign": "Texaco 1", "tanker_freq_mhz": 251.0}
+            config = {"crew_chief_mute_dcs_voice": True}
+
+            def airport(self):
+                return {}
+
+            def save_state(self):
+                return None
+
+        voice_engine.execute_tanker_action(
+            _Engine(),
+            "tanker_astern",
+            match=match,
+            callsign="VIPER 1",
+            local_dcs=False,
+        )
+    finally:
+        ground_crew_link.GroundCrewLink = real_link  # type: ignore[misc]
+    c.ok(
+        sent == [],
+        "the Host answering another pilot does not send a DCS tanker command",
+        sent,
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -1548,6 +1714,45 @@ def _check_hook(c: Checker, lua: tuple[Path, Path, Path]) -> None:
         run.close()
     c.ok(placed.reason == "airborne" and not calls, "hook: nothing is asked of the ground crew in the air", (placed, calls))
 
+    run = _HookRun(lua, "two_tankers")
+    try:
+        link = ground_crew_link.GroundCrewLink(port=run.port, timeout=1.5)
+        bare = link.request("tanker_rejoin")
+        brand = link.request("tanker_precontact", callsign="Texaco", freq_mhz=251.0)
+        named = link.request("tanker_rejoin", callsign="Texaco 1", freq_mhz=251.0)
+        abort = link.request("tanker_abort", callsign="Texaco 2", freq_mhz=251.0)
+        time.sleep(0.15)
+        calls = run.calls()
+    finally:
+        run.close()
+    c.ok(
+        bare.reason == "ambiguous"
+        and brand.reason == "ambiguous"
+        and named.ok
+        and named.detail == "TEXACO1"
+        and abort.ok
+        and calls == [
+            "CALL radio Texaco 1 201",
+            "CALL radio Texaco 2 204",
+        ],
+        "hook: a tanker call goes to the named tanker, even when two share a frequency",
+        (bare, brand, named, abort, calls),
+    )
+
+    run = _HookRun(lua, "one_tanker")
+    try:
+        link = ground_crew_link.GroundCrewLink(port=run.port, timeout=1.5)
+        bare = link.request("tanker_precontact")
+        time.sleep(0.15)
+        calls = run.calls()
+    finally:
+        run.close()
+    c.ok(
+        bare.ok and calls == ["CALL radio Texaco 1 202"],
+        "hook: with one tanker up, ready pre-contact needs no callsign",
+        (bare, calls),
+    )
+
     run = _HookRun(lua, "a10")
     try:
         placed = ask(run, "chocks_on")
@@ -1598,6 +1803,21 @@ def _check_hook(c: Checker, lua: tuple[Path, Path, Path]) -> None:
         (quiet, again, calls),
     )
 
+    run = _HookRun(lua, "rearm_ok", seconds=12.0)
+    try:
+        opened = ground_crew_link.GroundCrewLink(port=run.port, timeout=1.5).request("rearm", mute=True)
+        time.sleep(9.0)
+    finally:
+        run.close()
+    c.ok(
+        opened.ok
+        and "SPEECH  0.4 0" in run.lines
+        and "CALL rearm ok DISABLED_Player" in run.lines
+        and "SPEECH Player: Place the wheel chocks 4.5 1" in run.lines,
+        "hook: rearm mute stays on until OK, then the pilot line comes back",
+        (opened, run.lines),
+    )
+
     _check_panel(c, lua)
 
 
@@ -1633,6 +1853,40 @@ def _check_panel(c: Checker, lua: tuple[Path, Path, Path]) -> None:
         placed.reason == "airborne" and not calls,
         "panel: nothing is asked of the ground crew in the air",
         (placed, calls),
+    )
+
+    run = _PanelRun(lua, "two_tankers")
+    try:
+        link = ground_crew_link.GroundCrewLink(port=run.port, timeout=1.5)
+        named = link.request("tanker_precontact", callsign="Texaco 1", freq_mhz=251.0)
+        abort = link.request("tanker_abort", callsign="Texaco 2", freq_mhz=251.0)
+        time.sleep(0.15)
+        calls = run.calls()
+    finally:
+        run.close()
+    c.ok(
+        named.ok
+        and abort.ok
+        and calls == [
+            "CALL radio Texaco 1 202",
+            "CALL radio Texaco 2 204",
+        ],
+        "panel: a tanker call goes to the named tanker, even when two share a frequency",
+        (named, abort, calls),
+    )
+
+    run = _PanelRun(lua, "one_tanker")
+    try:
+        link = ground_crew_link.GroundCrewLink(port=run.port, timeout=1.5)
+        bare = link.request("tanker_precontact")
+        time.sleep(0.15)
+        calls = run.calls()
+    finally:
+        run.close()
+    c.ok(
+        bare.ok and calls == ["CALL radio Texaco 1 202"],
+        "panel: with one tanker up, ready pre-contact needs no callsign",
+        (bare, calls),
     )
 
     run = _PanelRun(lua, "ready", seconds=8.0)
@@ -1674,6 +1928,21 @@ def _check_panel(c: Checker, lua: tuple[Path, Path, Path]) -> None:
         and any(line.startswith("PATH ") and line.endswith(";") and ".\\LuaSocket\\?.lua;" in line for line in run.lines),
         "panel: without VAICOM the block starts the radio menu update loop",
         (ping, placed, calls, run.lines),
+    )
+
+    run = _PanelRun(lua, "rearm_ok", seconds=12.0)
+    try:
+        opened = ask(run, "rearm", mute=True)
+        time.sleep(9.0)
+    finally:
+        run.close()
+    c.ok(
+        opened.ok
+        and "SPEECH  0.4 0" in run.lines
+        and "CALL rearm ok DISABLED_Player" in run.lines
+        and "SPEECH Player: Place the wheel chocks 4.5 1" in run.lines,
+        "panel: rearm mute stays on until OK, then the pilot line comes back",
+        (opened, run.lines),
     )
 
 

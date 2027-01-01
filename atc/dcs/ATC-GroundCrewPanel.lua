@@ -14,7 +14,7 @@ do
   local UNIT = "F-16C_50"
   local MUTE_HOLD = 3.0
   local MUTE_SPEECH = 0.4
-  local VERSION = 4
+  local VERSION = 9
   local mute_speech = false
 
   local VERBS = {
@@ -25,6 +25,14 @@ do
     power_off = true,
     rearm = true,
     repair = true,
+    tanker_rejoin = true,
+    tanker_precontact = true,
+    tanker_abort = true,
+  }
+  local TANKER = {
+    tanker_rejoin = "wMsgLeaderIntentToRefuel",
+    tanker_precontact = "wMsgLeaderReadyPreContact",
+    tanker_abort = "wMsgLeaderAbortRefueling",
   }
   local MESSAGES = {
     chocks_on = { "wMsgLeaderGroundToggleWheelChocks", true },
@@ -38,6 +46,9 @@ do
   local next_bind = 0
   local bind_warned = false
   local unmute_at = nil
+  local mute_rearm = false
+  local rearm_seen = false
+  local rearm_grace = 0
   local saved_dir = nil
   local saved_navy = nil
 
@@ -178,6 +189,40 @@ do
     saved_dir = nil
     saved_navy = nil
     unmute_at = nil
+    mute_rearm = false
+    rearm_seen = false
+    rearm_grace = 0
+  end
+
+  -- Rearm opens a window. The pilot line plays only after OK, which is
+  -- usually later than the short mute used for chocks and ground power.
+  local function rearm_open()
+    local dialog = ROOT.MissionResourcesDialog
+    if ROOT.type(dialog) ~= "table" or dialog.isVisible == nil then
+      return nil
+    end
+    local ok, visible = ROOT.pcall(dialog.isVisible)
+    if not ok then
+      return nil
+    end
+    return visible and true or false
+  end
+
+  local function hold_rearm_mute()
+    local open = rearm_open()
+    if open == nil then
+      mute_rearm = false
+      unmute_at = clock() + MUTE_HOLD
+      return
+    end
+    if open then
+      rearm_seen = true
+      return
+    end
+    if rearm_seen or clock() >= rearm_grace then
+      mute_rearm = false
+      unmute_at = clock() + MUTE_HOLD
+    end
   end
 
   local function quote(value)
@@ -201,7 +246,7 @@ do
       .. "}"
   end
 
-  local function ready_reason()
+  local function ready_reason(verb)
     local unit = unit_type()
     local info = panel_data()
     if unit == "" then
@@ -213,7 +258,8 @@ do
     if not info or info.initialized == false then
       return "no_panel", unit
     end
-    if info.pUnit ~= nil then
+    -- Tanker calls are made in the air. Ground crew calls are not.
+    if info.pUnit ~= nil and TANKER[verb] == nil then
       local ok, flying = ROOT.pcall(function()
         return info.pUnit:inAir()
       end)
@@ -221,14 +267,206 @@ do
         return "airborne", unit
       end
     end
-    if info.pComm == nil then
+    if TANKER[verb] == nil and info.pComm == nil then
+      return "no_comm", unit
+    end
+    if TANKER[verb] ~= nil and info.pUnit == nil then
       return "no_comm", unit
     end
     return "", unit
   end
 
-  local function handle(verb, mute)
-    local reason, unit = ready_reason()
+  local function norm_name(text)
+    return (ROOT.string.upper(ROOT.tostring(text or "")):gsub("[^A-Z0-9]", ""))
+  end
+
+  local function tanker_fits(have, want)
+    if have == "" then
+      return false
+    end
+    -- No name: keep every tanker, then accept the call only if one remains.
+    if want == "" then
+      return true
+    end
+    if have == want then
+      return true
+    end
+    if want:match("%d$") and #have == #want + 1 and have:sub(1, #want) == want and have:sub(-1):match("%d") then
+      return true
+    end
+    if want:match("^%a+$") and have:sub(1, #want) == want and have:sub(#want + 1):match("^%d+$") then
+      return true
+    end
+    return false
+  end
+
+  local function tanker_callsign(comm)
+    local text = nil
+    local owner = nil
+    if comm.getUnit then
+      local ok, found = ROOT.pcall(comm.getUnit, comm)
+      if ok then
+        owner = found
+      end
+    end
+    local S = speech_mod()
+    if S and ROOT.type(S.protocols) == "table" then
+      local proto_id = S.defaultProtocol
+      if ROOT.type(S.protocolByCountry) == "table" and owner and owner.getCountry then
+        local ok_c, country = ROOT.pcall(owner.getCountry, owner)
+        if ok_c and S.protocolByCountry[country] then
+          proto_id = S.protocolByCountry[country]
+        end
+      end
+      local proto = S.protocols[proto_id]
+      if ROOT.type(proto) == "table" and ROOT.type(proto.makeCallsignString) == "function" then
+        local ok, spoken = ROOT.pcall(proto.makeCallsignString, proto, comm)
+        if ok then
+          text = spoken
+        end
+      end
+    end
+    if (text == nil or text == "") and owner and owner.getCallsign then
+      local ok, spoken = ROOT.pcall(owner.getCallsign, owner)
+      if ok then
+        text = spoken
+      end
+    end
+    if (text == nil or text == "") and owner and owner.getName then
+      local ok, spoken = ROOT.pcall(owner.getName, owner)
+      if ok then
+        text = spoken
+      end
+    end
+    return norm_name(text)
+  end
+
+  -- Pick the tanker by callsign. Two tankers on one frequency stay distinct.
+  local function find_tanker(want, mhz)
+    local info = panel_data()
+    local unit = info and info.pUnit
+    if unit == nil or unit.getCoalition == nil then
+      return nil, "no_comm", ""
+    end
+    local coal = ROOT.coalition or coalition
+    if ROOT.type(coal) ~= "table" or ROOT.type(coal.getServiceProviders) ~= "function" then
+      return nil, "no_api", ""
+    end
+    local ok_side, side = ROOT.pcall(function()
+      return unit:getCoalition()
+    end)
+    if not ok_side or side == nil then
+      return nil, "no_comm", ""
+    end
+    local service = coal.service and coal.service.TANKER
+    if service == nil then
+      return nil, "no_api", ""
+    end
+    local ok_list, tankers = ROOT.pcall(coal.getServiceProviders, side, service)
+    if not ok_list or ROOT.type(tankers) ~= "table" then
+      return nil, "no_tanker", ""
+    end
+    local matches = {}
+    for i = 1, #tankers do
+      local tanker = tankers[i]
+      local comm = nil
+      if tanker and tanker.getCommunicator then
+        local ok, found = ROOT.pcall(tanker.getCommunicator, tanker)
+        if ok then
+          comm = found
+        end
+      end
+      if comm then
+        local have = tanker_callsign(comm)
+        if tanker_fits(have, want) then
+          local hz = nil
+          if comm.getFrequency then
+            local ok, got = ROOT.pcall(comm.getFrequency, comm)
+            if ok then
+              hz = got
+            end
+          end
+          matches[#matches + 1] = { comm = comm, name = have, hz = hz }
+        end
+      end
+    end
+    if #matches == 0 then
+      return nil, "no_tanker", ""
+    end
+    if #matches > 1 and ROOT.type(mhz) == "number" and mhz > 0 then
+      local want_hz = mhz * 1000000
+      local tuned = {}
+      for i = 1, #matches do
+        local hz = matches[i].hz
+        if ROOT.type(hz) == "number" and ROOT.math.abs(hz - want_hz) < 10000 then
+          tuned[#tuned + 1] = matches[i]
+        end
+      end
+      if #tuned > 0 then
+        matches = tuned
+      end
+    end
+    if #matches > 1 then
+      local names = {}
+      for i = 1, #matches do
+        names[#names + 1] = matches[i].name
+      end
+      return nil, "ambiguous", ROOT.table.concat(names, ",")
+    end
+    return matches[1].comm, "", matches[1].name
+  end
+
+  local function tanker_message(verb, comm)
+    local message = ROOT.Message
+    local name = TANKER[verb]
+    local id = message and name and message[name]
+    if id == nil then
+      return nil
+    end
+    if verb == "tanker_abort" and comm.tonumber and theRadioCommandDialogsPanel then
+      local ok, dialog = ROOT.pcall(function()
+        return theRadioCommandDialogsPanel:getDialogFor(comm:tonumber())
+      end)
+      local stage = ok and dialog and dialog.dialogFsm and dialog.dialogFsm.state or nil
+      if stage == "Contact" or stage == "Fuel transfering" then
+        id = message.wMsgLeaderStopRefueling
+      end
+    end
+    return id
+  end
+
+  local function parse_packet(payload)
+    local id, verb, rest = payload:match("^PB1 (%d+) ([a-z_]+)(.*)$")
+    if not id or #id > 9 then
+      return nil
+    end
+    local mute = false
+    local callsign = nil
+    local mhz = nil
+    for token in ROOT.string.gmatch(rest or "", "%S+") do
+      if token == "mute" then
+        mute = true
+      elseif token:sub(1, 3) == "cs=" then
+        local raw = token:sub(4)
+        if not raw:match("^[A-Z0-9]+$") or #raw > 16 or callsign ~= nil then
+          return nil
+        end
+        callsign = raw
+      elseif token:sub(1, 4) == "mhz=" then
+        local raw = token:sub(5)
+        if not raw:match("^%d+%.?%d*$") or mhz ~= nil then
+          return nil
+        end
+        mhz = ROOT.tonumber(raw)
+      else
+        return nil
+      end
+    end
+    return id, verb, mute, callsign, mhz
+  end
+
+  local function handle(verb, mute, callsign, mhz)
+    local reason, unit = ready_reason(verb)
     local out = {
       verb = verb,
       ok = false,
@@ -248,8 +486,50 @@ do
     end
     if mute then
       mute_on()
+      if verb == "rearm" then
+        mute_rearm = true
+        rearm_seen = false
+        rearm_grace = clock() + 2.0
+        unmute_at = nil
+      end
     end
     local info = panel_data()
+    if TANKER[verb] then
+      local comm, why, detail = find_tanker(callsign or "", mhz)
+      if not comm then
+        out.reason = why
+        out.detail = detail or ""
+        return out
+      end
+      local id = tanker_message(verb, comm)
+      if id == nil then
+        out.reason = "no_message"
+        return out
+      end
+      -- Tune the jet to this tanker, then send from the jet's communicator
+      -- with the tanker as the message parameter. That is what the radio
+      -- menu puts on the path when you pick the tanker and then the command.
+      local panel = ROOT.RadioCommandDialogsPanel
+      if ROOT.type(panel) ~= "table" or ROOT.type(panel.selectCommunicator) ~= "function" then
+        out.reason = "no_api"
+        return out
+      end
+      -- DCS's selectCommunicator tunes the radio and returns nothing.
+      local tuned_ok = ROOT.pcall(panel.selectCommunicator, comm)
+      if not tuned_ok then
+        out.reason = "no_radio"
+        return out
+      end
+      if info.pComm == nil or info.pComm.sendRawMessage == nil then
+        out.reason = "no_comm"
+        return out
+      end
+      info.pComm:sendRawMessage(id, { comm })
+      out.ok = true
+      out.reason = ""
+      out.detail = detail or ""
+      return out
+    end
     if verb == "rearm" then
       local dialog = ROOT.MissionResourcesDialog
       if ROOT.type(dialog) ~= "table" or dialog.onRadioMenuRearm == nil then
@@ -328,7 +608,9 @@ do
   end
 
   local function poll()
-    if unmute_at and clock() >= unmute_at then
+    if mute_rearm then
+      hold_rearm_mute()
+    elseif unmute_at and clock() >= unmute_at then
       mute_off()
     end
     local udp = bind()
@@ -340,17 +622,12 @@ do
       if not payload then
         return
       end
-      if ip == HOST and #payload <= 64 then
-        local id, verb = payload:match("^PB1 (%d+) ([a-z_]+)$")
-        local mute = false
-        if not id then
-          id, verb = payload:match("^PB1 (%d+) ([a-z_]+) mute$")
-          mute = id ~= nil
-        end
-        if id and #id <= 9 then
+      if ip == HOST and #payload <= 96 then
+        local id, verb, mute, callsign, mhz = parse_packet(payload)
+        if id then
           local out
           if VERBS[verb] then
-            local ok, result = ROOT.pcall(handle, verb, mute)
+            local ok, result = ROOT.pcall(handle, verb, mute, callsign, mhz)
             if ok then
               out = result
             else

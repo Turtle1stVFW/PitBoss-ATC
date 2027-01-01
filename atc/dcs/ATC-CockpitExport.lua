@@ -15,7 +15,7 @@
       only the ones that changed, plus a full keyframe once a second.
 
   Sends UDP JSON to 127.0.0.1:8768
-    {"t":123.4,"unit":"F-16C_50","seq":17,"full":0,"a":{"510":1,"95":0.36}}
+    {"t":123.4,"unit":"F-16C_50","seq":17,"full":0,"agl":12.4,"a":{"510":1,"95":0.36}}
 ]]
 
 local CC = ATC_ExternalAudio_Cockpit or {}
@@ -174,16 +174,44 @@ local function sample(now, unit)
       end
     end
   end
+  local agl = nil
+  if LoGetAltitudeAboveGroundLevel then
+    local ok_agl, height = pcall(LoGetAltitudeAboveGroundLevel)
+    if ok_agl and type(height) == "number" then
+      agl = height
+    end
+  end
+  -- Height above the ground can change while every switch stays still.
+  -- Send it on the keyframe, and whenever the jet leaves or returns to the ground.
+  local airborne = agl ~= nil and agl > 15
+  if airborne ~= CC._airborne then
+    CC._airborne = airborne
+    full = true
+  end
+  if #parts == 0 and not full then
+    return
+  end
+  if full and #parts == 0 then
+    for i = 1, #CC.ARGS do
+      local n = CC.ARGS[i]
+      local v = CC._last[n]
+      if type(v) == "number" then
+        parts[#parts + 1] = string.format('"%d":%.2f', n, v)
+      end
+    end
+  end
   if #parts == 0 then
     return
   end
   CC._seq = CC._seq + 1
+  local agl_json = agl ~= nil and string.format(',"agl":%.1f', agl) or ""
   send(string.format(
-    '{"t":%.2f,"unit":"%s","seq":%d,"full":%d,"a":{%s}}',
+    '{"t":%.2f,"unit":"%s","seq":%d,"full":%d%s,"a":{%s}}',
     now,
     json_escape(unit),
     CC._seq,
     full and 1 or 0,
+    agl_json,
     table.concat(parts, ",")
   ))
 end
@@ -196,6 +224,7 @@ function LuaExportStart()
   CC._nextKey = 0
   CC._last = {}
   CC._inJet = false
+  CC._airborne = false
 end
 
 function LuaExportStop()

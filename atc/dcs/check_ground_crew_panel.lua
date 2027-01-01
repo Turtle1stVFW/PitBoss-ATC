@@ -42,6 +42,7 @@ speech = {
   end,
 }
 
+local selected_tanker = ""
 local comm = {
   sendRawMessage = function(self, id, params)
     local dir = common.role.PLAYER.dir
@@ -52,6 +53,17 @@ local comm = {
       tostring(built.duration),
       built.files and #built.files or 0
     ))
+    local receiver = params and params[1]
+    local owner = type(receiver) == "table" and receiver.getUnit and receiver:getUnit()
+    local heard = owner and owner.getCallsign and owner:getCallsign() or ""
+    if heard ~= "" and heard == selected_tanker then
+      out("CALL radio " .. heard .. " " .. tostring(id))
+      return
+    end
+    if selected_tanker ~= "" or heard ~= "" then
+      out("CALL norecv " .. tostring(id))
+      return
+    end
     out(string.format(
       "CALL raw %s %d %s %s",
       tostring(id),
@@ -62,25 +74,102 @@ local comm = {
   end,
 }
 
+RadioCommandDialogsPanel = {
+  selectCommunicator = function(target)
+    local owner = target and target.getUnit and target:getUnit()
+    selected_tanker = owner and owner.getCallsign and owner:getCallsign() or ""
+    -- The real selectCommunicator returns nothing.
+  end,
+}
+
+local function make_tanker(name)
+  local owner = {
+    getCallsign = function()
+      return name
+    end,
+  }
+  local tanker_comm = {
+    getUnit = function()
+      return owner
+    end,
+    getFrequency = function()
+      return 251000000
+    end,
+    tonumber = function()
+      return name
+    end,
+    sendRawMessage = function(self, id, params)
+      out("CALL wrong " .. name .. " " .. tostring(id))
+    end,
+  }
+  return {
+    getCommunicator = function()
+      return tanker_comm
+    end,
+  }, tanker_comm
+end
+
+local texaco1, comm1 = make_tanker("Texaco 1")
+local texaco2, comm2 = make_tanker("Texaco 2")
+
 data = {
   initialized = true,
   pUnit = {
     inAir = function()
-      return scenario == "airborne"
+      return scenario == "airborne" or scenario == "two_tankers" or scenario == "one_tanker"
+    end,
+    getCoalition = function()
+      return 2
     end,
   },
   pComm = scenario == "nocomm" and nil or comm,
+}
+
+coalition = {
+  service = { TANKER = 4 },
+  getServiceProviders = function()
+    if scenario == "two_tankers" then
+      return { texaco1, texaco2 }
+    end
+    if scenario == "one_tanker" then
+      return { texaco1 }
+    end
+    return {}
+  end,
+}
+
+theRadioCommandDialogsPanel = {
+  getDialogFor = function(self, sender)
+    if sender == "Texaco 2" then
+      return { dialogFsm = { state = "Contact" } }
+    end
+    if sender == "Texaco 1" then
+      return { dialogFsm = { state = "Pre-contact" } }
+    end
+    return nil
+  end,
 }
 
 Message = {
   wMsgLeaderGroundToggleWheelChocks = 101,
   wMsgLeaderGroundToggleElecPower = 102,
   wMsgLeaderGroundRepair = 103,
+  wMsgLeaderIntentToRefuel = 201,
+  wMsgLeaderReadyPreContact = 202,
+  wMsgLeaderAbortRefueling = 203,
+  wMsgLeaderStopRefueling = 204,
 }
 
+local rearm_visible = false
 MissionResourcesDialog = {
   onRadioMenuRearm = function()
+    if scenario == "rearm_ok" then
+      rearm_visible = true
+    end
     out("CALL rearm " .. tostring(common.role.PLAYER.dir))
+  end,
+  isVisible = function()
+    return rearm_visible
   end,
 }
 
@@ -153,8 +242,38 @@ pump()
 out("PATH " .. tostring(package.path))
 out("READY")
 local deadline = socket.gettime() + seconds
+local rearm_opened_at = nil
+local rearm_closed = false
+local rearm_restored = false
 while socket.gettime() < deadline do
   pump()
+  if scenario == "rearm_ok" then
+    if rearm_visible and rearm_opened_at == nil then
+      rearm_opened_at = socket.gettime()
+    end
+    if rearm_opened_at and not rearm_closed and socket.gettime() >= rearm_opened_at + 4.0 then
+      rearm_visible = false
+      rearm_closed = true
+      local built = speech.make({ sender = player })
+      out(string.format(
+        "SPEECH %s %s %d",
+        tostring(built.subtitle),
+        tostring(built.duration),
+        built.files and #built.files or 0
+      ))
+      out("CALL rearm ok " .. tostring(common.role.PLAYER.dir))
+    end
+    if rearm_closed and not rearm_restored and socket.gettime() >= rearm_opened_at + 8.0 then
+      rearm_restored = true
+      local built = speech.make({ sender = player })
+      out(string.format(
+        "SPEECH %s %s %d",
+        tostring(built.subtitle),
+        tostring(built.duration),
+        built.files and #built.files or 0
+      ))
+    end
+  end
   socket.sleep(0.005)
 end
 out("STOPPED")

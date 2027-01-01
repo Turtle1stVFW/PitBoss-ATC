@@ -210,6 +210,16 @@ def main() -> int:
     if held_mid:
         print(f"  FAIL midfield rollout must wait: {wait_mid}")
         bad += 1
+    end_status.fixes[0].lateral_m = 80.0
+    end_status.fixes[0].on_runway = False
+    held_off, wait_off = rp.runway_end_held(trig_end, end_status, config={})
+    if not held_off:
+        print(f"  FAIL midfield turnoff should fire exit: {wait_off}")
+        bad += 1
+    else:
+        print("ok   midfield turnoff fires exit")
+    end_status.fixes[0].lateral_m = 2.0
+    end_status.fixes[0].on_runway = True
     end_status.fixes[0].along_m = 2500.0
     end_status.fixes[0].height_m = 40.0
     held_low, wait_low = rp.runway_end_held(trig_end, end_status, config={})

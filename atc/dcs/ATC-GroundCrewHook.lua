@@ -8,14 +8,18 @@
   What it does: when you ask the PitBoss crew chief for wheel chocks, ground
   power, the Rearm & Refuel window or a repair, PitBoss sends one word to this
   script on 127.0.0.1 and the script passes the request to DCS's own ground
-  crew, the same way the radio menu (\ → Ground Crew) does.
+  crew, the same way the radio menu (\ → Ground Crew) does. The same bridge
+  sends tanker radio calls (request rejoin, ready pre-contact, abort) to the
+  tanker whose callsign PitBoss named. Frequency alone is not enough: several
+  tankers can share a frequency.
 
   Safety:
     * Listens on 127.0.0.1 only and ignores anything from another address.
     * Understands a fixed list of words (GC.VERBS). Anything else is refused.
     * Each word runs Lua written in this file. Nothing received from the
       network is ever executed.
-    * Only acts while you sit in an F-16C, on the ground.
+    * Ground crew requests only act while you sit in an F-16C, on the ground.
+    * Tanker requests act in the air, and only for the named tanker.
 
   DCS keeps its radio menu in a different Lua state from Saved Games hooks, so
   the request crosses over with net.dostring_in. DCS may block that call
@@ -29,6 +33,8 @@
   Protocol (UDP, one datagram each way):
     request   PB1 <id> <verb>                       e.g.  PB1 17 chocks_on
               PB1 <id> <verb> mute                  same, and hide the DCS pilot line
+              PB1 <id> tanker_rejoin cs=TEXACO1     tanker call, callsign when several are up
+              PB1 <id> tanker_rejoin mute cs=TEXACO1 mhz=251.000
     reply     {"pb":1,"id":17,"verb":"chocks_on","ok":true,"reason":"",
                "detail":"","unit":"F-16C_50","state":"server"}
 
@@ -40,7 +46,7 @@
 
 local GC = {}
 
-GC.VERSION = 7
+GC.VERSION = 12
 GC.MUTE_HOLD = 3.0     -- seconds the DCS pilot line stays hidden after a muted request
 GC.MUTE_SPEECH = 0.4   -- seconds DCS waits on a muted pilot line before the ground crew answers
 GC.HOST = "127.0.0.1"
@@ -66,6 +72,15 @@ GC.VERBS = {
   "power_off",
   "rearm",
   "repair",
+  "tanker_rejoin",
+  "tanker_precontact",
+  "tanker_abort",
+}
+
+local TANKER = {
+  tanker_rejoin = true,
+  tanker_precontact = true,
+  tanker_abort = true,
 }
 
 -- Radio messages behind the words: { Message name, arguments }.
@@ -298,6 +313,233 @@ CODE.rearm = fill(CHUNK, { BODY = REARM_BODY })
 CODE_MUTE.rearm = fill(CHUNK, {
   BODY = "  " .. MUTE_ON .. "\n" .. REARM_BODY,
 })
+local TANKER_CHUNK
+
+local TANKER_MSG = {
+  tanker_rejoin = { "wMsgLeaderIntentToRefuel", "" },
+  tanker_precontact = { "wMsgLeaderReadyPreContact", "" },
+  tanker_abort = { "wMsgLeaderAbortRefueling", "wMsgLeaderStopRefueling" },
+}
+
+local function tanker_code(verb, mute, callsign, hz)
+  local spec = TANKER_MSG[verb]
+  if not spec then
+    return nil
+  end
+  return fill(TANKER_CHUNK, {
+    CS = callsign or "",
+    HZ = hz and string.format("%.0f", hz) or "nil",
+    MSG = spec[1],
+    STOP = spec[2] ~= "" and spec[2] or spec[1],
+    HAS_STOP = spec[2] ~= "" and "true" or "false",
+    MUTE = mute and "true" or "false",
+    MUTE_ON = mute and MUTE_ON or "",
+  })
+end
+
+-- Read "PB1 <id> <verb>" and the optional words after it.
+-- A tanker call may name the tanker. Anything else on the line is refused.
+local function parse_packet(data)
+  local id, verb, rest = data:match("^PB1 (%d+) ([a-z_]+)(.*)$")
+  if not id or #id > 9 then
+    return nil
+  end
+  local mute = false
+  local callsign = nil
+  local mhz = nil
+  for token in string.gmatch(rest or "", "%S+") do
+    if token == "mute" then
+      mute = true
+    elseif token:sub(1, 3) == "cs=" then
+      local raw = token:sub(4)
+      if not raw:match("^[A-Z0-9]+$") or #raw > 16 or callsign ~= nil then
+        return nil
+      end
+      callsign = raw
+    elseif token:sub(1, 4) == "mhz=" then
+      local raw = token:sub(5)
+      if not raw:match("^%d+%.?%d*$") or mhz ~= nil then
+        return nil
+      end
+      mhz = tonumber(raw)
+    else
+      return nil
+    end
+  end
+  return id, verb, mute, callsign, mhz
+end
+
+-- Rearm's pilot line plays after the window is confirmed, so the mute stays
+-- until that window closes.
+local REARM_OPEN = [==[
+local D = MissionResourcesDialog
+if type(D) ~= "table" or D.isVisible == nil then return "pb:unknown" end
+local ok, visible = pcall(D.isVisible)
+if not ok then return "pb:unknown" end
+if visible then return "pb:open" end
+return "pb:closed"
+]==]
+
+-- Tanker calls run in the air. The callsign is written into this chunk only
+-- after PitBoss has checked it is letters and digits. The chunk compares it;
+-- it never runs anything that arrived on the socket.
+TANKER_CHUNK = [==[
+local function run()
+  local P = RadioCommandDialogsPanel
+  if type(P) ~= "table" then return "no_panel" end
+  local get = P.getDataParameter
+  local has_get = type(get) == "function"
+  local unit = has_get and get("pUnit") or nil
+  if has_get and unit == nil then return "no_comm" end
+  local WANT = "__CS__"
+  local WANT_HZ = __HZ__
+  local coal = coalition
+  if type(coal) ~= "table" and type(base) == "table" then
+    coal = base.coalition
+  end
+  if type(coal) ~= "table" or type(coal.getServiceProviders) ~= "function" then
+    return "no_api"
+  end
+  if unit == nil or unit.getCoalition == nil then return "no_comm" end
+  local ok_side, side = pcall(function() return unit:getCoalition() end)
+  if not ok_side or side == nil then return "no_comm" end
+  local service = coal.service and coal.service.TANKER
+  if service == nil then return "no_api" end
+  local ok_list, tankers = pcall(coal.getServiceProviders, side, service)
+  if not ok_list or type(tankers) ~= "table" then return "no_tanker" end
+
+  local function norm(text)
+    return (string.upper(tostring(text or "")):gsub("[^A-Z0-9]", ""))
+  end
+  local function callsign_of(comm)
+    local text = nil
+    local S = speech
+    if type(S) ~= "table" and type(base) == "table" then
+      S = base.speech
+    end
+    local owner = nil
+    if comm.getUnit then
+      local ok, found = pcall(comm.getUnit, comm)
+      if ok then owner = found end
+    end
+    if type(S) == "table" and type(S.protocols) == "table" then
+      local proto_id = S.defaultProtocol
+      if type(S.protocolByCountry) == "table" and owner and owner.getCountry then
+        local ok_c, country = pcall(owner.getCountry, owner)
+        if ok_c and S.protocolByCountry[country] then
+          proto_id = S.protocolByCountry[country]
+        end
+      end
+      local proto = S.protocols[proto_id]
+      if type(proto) == "table" and type(proto.makeCallsignString) == "function" then
+        local ok, spoken = pcall(proto.makeCallsignString, proto, comm)
+        if ok then text = spoken end
+      end
+    end
+    if (text == nil or text == "") and owner and owner.getCallsign then
+      local ok, spoken = pcall(owner.getCallsign, owner)
+      if ok then text = spoken end
+    end
+    if (text == nil or text == "") and owner and owner.getName then
+      local ok, spoken = pcall(owner.getName, owner)
+      if ok then text = spoken end
+    end
+    return norm(text)
+  end
+  local function fits(have)
+    if have == "" then return false end
+    -- No name: keep every tanker, then accept the call only if one remains.
+    if WANT == "" then return true end
+    if have == WANT then return true end
+    -- A DCS flight callsign adds one element digit: Texaco 1 is Texaco 1-1.
+    if WANT:match("%d$") and #have == #WANT + 1 and have:sub(1, #WANT) == WANT and have:sub(-1):match("%d") then
+      return true
+    end
+    -- "Texaco" with no number matches only when that brand is unique.
+    if WANT:match("^%a+$") and have:sub(1, #WANT) == WANT and have:sub(#WANT + 1):match("^%d+$") then
+      return true
+    end
+    return false
+  end
+
+  local matches = {}
+  for i = 1, #tankers do
+    local tanker = tankers[i]
+    local comm = nil
+    if tanker and tanker.getCommunicator then
+      local ok, found = pcall(tanker.getCommunicator, tanker)
+      if ok then comm = found end
+    end
+    if comm then
+      local have = callsign_of(comm)
+      if fits(have) then
+        matches[#matches + 1] = { comm = comm, name = have, hz = nil }
+        if comm.getFrequency then
+          local ok, hz = pcall(comm.getFrequency, comm)
+          if ok then matches[#matches].hz = hz end
+        end
+      end
+    end
+  end
+  if #matches == 0 then return "no_tanker" end
+  if #matches > 1 and WANT_HZ ~= nil then
+    local tuned = {}
+    for i = 1, #matches do
+      local hz = matches[i].hz
+      if type(hz) == "number" and math.abs(hz - WANT_HZ) < 10000 then
+        tuned[#tuned + 1] = matches[i]
+      end
+    end
+    if #tuned > 0 then matches = tuned end
+  end
+  if #matches > 1 then
+    local names = {}
+    for i = 1, #matches do
+      names[#names + 1] = matches[i].name
+    end
+    return "ambiguous:" .. table.concat(names, ",")
+  end
+
+  local target = matches[1].comm
+  local M = Message
+  local id = M and M.__MSG__
+  if id == nil then return "no_message" end
+  if __HAS_STOP__ then
+    local dialogs = P
+    if type(dialogs.getDialogFor) ~= "function" then
+      dialogs = theRadioCommandDialogsPanel
+    end
+    if (dialogs == nil or type(dialogs.getDialogFor) ~= "function") and type(base) == "table" then
+      dialogs = base.RadioCommandDialogsPanel
+    end
+    if dialogs and target.tonumber and type(dialogs.getDialogFor) == "function" then
+      local ok, dialog = pcall(function() return dialogs:getDialogFor(target:tonumber()) end)
+      local stage = ok and dialog and dialog.dialogFsm and dialog.dialogFsm.state or nil
+      if stage == "Contact" or stage == "Fuel transfering" then
+        local stop = M and M.__STOP__
+        if stop == nil then return "no_message" end
+        id = stop
+      end
+    end
+  end
+  if __MUTE__ then
+    __MUTE_ON__
+  end
+  -- The radio menu tunes the jet to the tanker, then sends from the jet's
+  -- communicator with that tanker as the message parameter. An empty
+  -- parameter list leaves the receiver nil, and the tanker never hears it.
+  if type(P.selectCommunicator) ~= "function" then return "no_api" end
+  -- DCS's selectCommunicator tunes the radio and returns nothing.
+  pcall(P.selectCommunicator, target)
+  local player = has_get and get("pComm") or nil
+  if player == nil or player.sendRawMessage == nil then return "no_comm" end
+  player:sendRawMessage(id, { target })
+  return "ok:" .. matches[1].name
+end
+local ok, res = pcall(run)
+if ok then return "pb:" .. tostring(res) end
+return "pb:error:" .. tostring(res)
+]==]
 
 local KNOWN = {}
 for i = 1, #GC.VERBS do
@@ -316,6 +558,9 @@ GC._state = nil      -- the state the radio menu was found in
 GC._warned = false
 GC._unmute_at = nil  -- when to put the player speech folder back
 GC._mute_state = nil
+GC._mute_rearm = false
+GC._rearm_seen = false
+GC._rearm_grace = 0
 
 local api = DCS or Sim
 
@@ -435,9 +680,27 @@ local function unmute(state)
   cross(state, MUTE_OFF)
   GC._unmute_at = nil
   GC._mute_state = nil
+  GC._mute_rearm = false
+  GC._rearm_seen = false
+  GC._rearm_grace = 0
 end
 
-local function handle(verb, mute)
+local function watch_rearm_mute(now)
+  if not GC._mute_rearm then
+    return
+  end
+  local word = cross(GC._mute_state or GC._state, REARM_OPEN)
+  if word == "open" then
+    GC._rearm_seen = true
+    return
+  end
+  if word == "unknown" or GC._rearm_seen or now >= GC._rearm_grace then
+    GC._mute_rearm = false
+    GC._unmute_at = now + GC.MUTE_HOLD
+  end
+end
+
+local function handle(verb, mute, callsign, mhz)
   local unit = unit_type()
   local out = { verb = verb, ok = false, reason = "", detail = "", unit = unit, state = GC._state or "" }
 
@@ -483,25 +746,49 @@ local function handle(verb, mute)
   end
   out.state = state
 
-  local code = (mute and CODE_MUTE[verb]) or CODE[verb]
+  local code
+  if TANKER[verb] then
+    local hz = nil
+    if type(mhz) == "number" and mhz > 0 then
+      hz = mhz * 1000000
+    end
+    code = tanker_code(verb, mute, callsign, hz)
+  else
+    code = (mute and CODE_MUTE[verb]) or CODE[verb]
+  end
   local word, detail = cross(state, code)
   -- The chunk may have hidden the pilot line even if the request then failed.
   if mute and word then
     GC._mute_state = state
-    GC._unmute_at = clock() + GC.MUTE_HOLD
+    if verb == "rearm" and word == "ok" then
+      GC._mute_rearm = true
+      GC._rearm_seen = false
+      GC._rearm_grace = clock() + 2.0
+      GC._unmute_at = nil
+    else
+      GC._mute_rearm = false
+      GC._unmute_at = clock() + GC.MUTE_HOLD
+    end
   end
   if not word then
     GC._state = nil
     out.reason = "blocked"
     out.detail = state .. ": " .. tostring(detail)
-  elseif word == "ok" then
+  elseif word == "ok" or word:sub(1, 3) == "ok:" then
     out.ok = true
+    if word:sub(1, 3) == "ok:" then
+      out.detail = word:sub(4)
+    end
   elseif word:sub(1, 6) == "error:" then
     out.reason = "error"
     out.detail = word:sub(7)
   else
-    -- no_panel, no_comm, no_message, no_api, airborne
-    out.reason = word
+    -- no_panel, no_comm, no_message, no_api, airborne, no_tanker, ambiguous
+    local reason, extra = word:match("^([^:]+):(.*)$")
+    out.reason = reason or word
+    if extra and extra ~= "" then
+      out.detail = extra
+    end
     if word == "no_panel" then
       GC._state = nil
     end
@@ -618,20 +905,15 @@ local function poll(now)
     if not data then
       return
     end
-    -- Loopback only. "PB1 <number> <word>" or the same with a trailing " mute".
-    -- DCS ships Lua 5.1, whose patterns treat an optional capture as a failed
-    -- match, so the two shapes are read separately.
-    if ip == GC.HOST and #data <= 64 then
-      local id, verb = data:match("^PB1 (%d+) ([a-z_]+)$")
-      local mute = false
-      if not id then
-        id, verb = data:match("^PB1 (%d+) ([a-z_]+) mute$")
-        mute = id ~= nil
-      end
-      if id and #id <= 9 then
+    -- Loopback only. "PB1 <number> <word>", optionally followed by mute and,
+    -- for a tanker call, the callsign. DCS ships Lua 5.1, whose patterns treat
+    -- an optional capture as a failed match, so the words are read one by one.
+    if ip == GC.HOST and #data <= 96 then
+      local id, verb, mute, callsign, mhz = parse_packet(data)
+      if id then
         local out
         if KNOWN[verb] then
-          local ok, result = pcall(handle, verb, mute)
+          local ok, result = pcall(handle, verb, mute, callsign, mhz)
           if ok then
             out = result
           else
@@ -685,7 +967,9 @@ function callbacks.onSimulationFrame()
     return
   end
   GC._next = now + GC.POLL
-  if GC._unmute_at and now >= GC._unmute_at then
+  if GC._mute_rearm then
+    pcall(watch_rearm_mute, now)
+  elseif GC._unmute_at and now >= GC._unmute_at then
     pcall(unmute, GC._mute_state or GC._state)
   end
   local ok, err = pcall(poll, now)

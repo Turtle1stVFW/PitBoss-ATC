@@ -1202,6 +1202,16 @@ def _runway_end_on_strip(
         return False, "too fast for rollout (go-around / low approach)"
     if near and on_strip:
         return True, f"departure end ({max(0.0, left):.0f} m remaining)"
+    # Midfield turnoff: slow and on the deck, already off the strip.
+    turned_off = (
+        along_m >= 0
+        and along_m <= (length_m + 80.0)
+        and abs(lateral_m) > 50.0
+        and not airborne
+        and not fast
+    )
+    if turned_off:
+        return True, "turned off the landing runway"
     if along_m < 0:
         return False, "short of the threshold"
     if left > remaining:
@@ -1242,15 +1252,20 @@ def runway_end_held(
         on_runway=own.on_runway,
         config=config,
     )
-    if held:
+    assigned_turnoff = held and "turned off" in waiting
+    if held and not assigned_turnoff:
         status.occupied_runway = status.runway
         return held, waiting
     if airport is None:
+        if held:
+            status.occupied_runway = status.runway
         return held, waiting
     occupied = occupied_runway_of_pair(
         airport, status.runway, own.x_m, own.z_m
     )
     if not occupied or occupied == status.runway:
+        if held:
+            status.occupied_runway = status.runway
         return held, waiting
     geo = runway_geometry(airport, occupied)
     frame = RunwayFrame.build(occupied, geo)
@@ -1274,6 +1289,9 @@ def runway_end_held(
         own.lateral_m = lateral
         own.on_runway = True
         return True, f"{occupied} {waiting_p}"
+    if held:
+        status.occupied_runway = status.runway
+        return held, waiting
     return held, waiting
 
 
@@ -1932,7 +1950,7 @@ class PositionTracker:
         status.has_eor_area = bool(eor_zones) or point_xz((geo or {}).get("eor")) is not None
 
         radar = atc_phrase.fetch_caoc_radar(config, max_age_s=max_age_s)
-        map_own = atc_phrase.ownship_from_map_enabled(config)
+        map_own = atc_phrase.read_ownship_inject(config=config) is not None
         if not radar:
             status.reason = (
                 "map jet not published — move the aircraft on the map"
